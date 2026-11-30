@@ -53,6 +53,7 @@ PATCHES=(
   "x86_64-linux/ntdll_native_area_windows_views.patch"
   "x86_64-linux/ntdll_process_routing_nt_path.patch"
   "x86_64-linux/ntdll_int2e_syscall.patch"
+  "x86_64-linux/ntdll_process_routing_child_env.patch"
   "x86_64-linux/EXPERIMENT_ntdll_x64_user_shared_data.patch"
 )
 

@@ -1,0 +1,15 @@
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index 4ec3214..99fb8b8 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -586,6 +586,10 @@ static NTSTATUS spawn_process( const RTL_USER_PROCESS_PARAMETERS *params, int so
+             argv = build_argv( &params->CommandLine, 2 );
+ 
+             if (hybrid) hybrid_exec( hybrid, argv, socketfd, pe_info );
++#ifdef __x86_64__
++            /* a child that stays in this Wine keeps this Wine's settings (WINEDEBUG among them) */
++            else hybrid_apply_env( getenv( "WINE_HYBRID_X64_ENV" ) );
++#endif
+             exec_wineloader( argv, socketfd, pe_info );
+             _exit(1);
+         }
