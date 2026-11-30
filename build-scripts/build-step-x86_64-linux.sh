@@ -50,6 +50,7 @@ PATCHES=(
   "x86_64-linux/advapi32_user_name.patch"
   "x86_64-linux/ntdll_64bit_preloader.patch"
   "x86_64-linux/ntdll_reserve_unreserved_low.patch"
+  "x86_64-linux/ntdll_native_area_windows_views.patch"
 )
 
 # Every arm64ec-list patch that touches the protocol must be accounted for here, or the two

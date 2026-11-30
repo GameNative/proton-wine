@@ -1,0 +1,80 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index a366a6e..fa4c723 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -2554,7 +2554,9 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
+         if (is_beyond_limit( base, size, address_space_limit )) return STATUS_WORKING_SET_LIMIT_RANGE;
+         if (limit_low && base < (void *)limit_low) return STATUS_CONFLICTING_ADDRESSES;
+         if (limit_high && is_beyond_limit( base, size, (void *)limit_high )) return STATUS_CONFLICTING_ADDRESSES;
+-        if (is_beyond_limit( base, size, host_addr_space_limit ))
++        /* not for the part of the native area that is kept for Windows views (see init_native_area) */
++        if (is_beyond_limit( base, size, host_addr_space_limit ) &&
++            (!native_area_start || is_beyond_limit( base, size, native_area_start )))
+         {
+             /* Private memory wholly above the probed host limit, which is below the Windows limit on hosts with
+              * a smaller address space: let the host (or an emulator) decide, and report a refusal as before. */
+@@ -3928,11 +3930,18 @@ static void *alloc_virtual_heap( SIZE_T size )
+  * below that limit too. Split the host address space instead: the upper half is left to the host, the
+  * lower half is reserved for Windows views, so that native code cannot be mapped there and Windows views
+  * are not placed above it. Nothing is changed if native code is already executable in the lower half.
++ *
++ * The first 4 GiB of the upper half are reserved for Windows views too, for views at an address that the
++ * application chooses: code that wants memory next to a module at the top of the lower half asks for it
++ * there, and its system calls must be trapped like any other. This matches a 47-bit host, where the filter
++ * also traps the first 4 GiB above the highest module addresses. That range is used this way only when
++ * no native code is mapped in it.
+  */
+ static void init_native_area(void)
+ {
+     char *end = (char *)host_addr_space_limit + granularity_mask + 1;
+     char *start = (char *)((UINT_PTR)end / 2);
++    char *native = start + 0x100000000;
+     unsigned long map_start, map_end;
+     char line[512], perms[5];
+     char *gaps[16][2], *cur;
+@@ -3945,8 +3954,14 @@ static void init_native_area(void)
+     while (fgets( line, sizeof(line), f ))
+     {
+         if (sscanf( line, "%lx-%lx %4s", &map_start, &map_end, perms ) != 3 || perms[2] != 'x') continue;
+-        if (map_start >= (UINT_PTR)start) continue;
++        if (map_start >= (UINT_PTR)native) continue;
+         if (map_start >= 0x7d400000 && map_end <= 0x7d402000) continue;  /* the preloader, see install_bpf */
++        if (map_start >= (UINT_PTR)start)
++        {
++            WARN( "native code at %lx-%lx, no Windows views above %p.\n", map_start, map_end, start );
++            native = start;
++            continue;
++        }
+         ERR( "native code at %lx-%lx, not splitting the address space at %p.\n", map_start, map_end, start );
+         fclose( f );
+         return;
+@@ -3957,7 +3972,7 @@ static void init_native_area(void)
+     cur = (char *)0x10000;
+     LIST_FOR_EACH_ENTRY( area, &reserved_areas, struct reserved_area, entry )
+     {
+-        if ((char *)area->base >= start) break;
++        if ((char *)area->base >= native) break;
+         if ((char *)area->base > cur && count < ARRAY_SIZE(gaps))
+         {
+             gaps[count][0] = cur;
+@@ -3965,16 +3980,16 @@ static void init_native_area(void)
+         }
+         if ((char *)area->base + area->size > cur) cur = (char *)area->base + area->size;
+     }
+-    if (cur < start && count < ARRAY_SIZE(gaps))
++    if (cur < native && count < ARRAY_SIZE(gaps))
+     {
+         gaps[count][0] = cur;
+-        gaps[count++][1] = start;
++        gaps[count++][1] = native;
+     }
+     for (i = 0; i < count; i++) reserve_area( gaps[i][0], gaps[i][1] );
+     host_addr_space_limit = start;
+-    native_area_start = start;
++    native_area_start = native;
+     native_area_end = end;
+-    TRACE( "native area %p-%p\n", start, end );
++    TRACE( "native area %p-%p, views are placed below %p\n", native, end, start );
+ }
+ #endif
+ 
