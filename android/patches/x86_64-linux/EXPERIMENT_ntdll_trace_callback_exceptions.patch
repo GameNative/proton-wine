@@ -1,0 +1,24 @@
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+index 5f21c7e..f2d7806 100644
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -1622,6 +1622,19 @@ static void setup_raise_exception( ucontext_t *sigcontext, EXCEPTION_RECORD *rec
+         context->EFlags &= ~0x100;  /* clear single-step flag */
+     }
+ 
++    /* EXPERIMENT, not for merging: which exceptions reach an instrumentation callback */
++    if (instrumentation_callback)
++    {
++        static __thread unsigned int count;
++        unsigned int n = ++count;
++        if (n <= 400 || !(n % 20000))
++            ERR_(seh)( "exc #%u code=%08x rip=%016lx nparams=%u info0=%lx info1=%lx rsp=%016lx eflags=%08x trap=%lx err=%lx\n",
++                       n, (int)rec->ExceptionCode, (unsigned long)context->Rip, (int)rec->NumberParameters,
++                       (unsigned long)rec->ExceptionInformation[0], (unsigned long)rec->ExceptionInformation[1],
++                       (unsigned long)context->Rsp, (int)context->EFlags,
++                       (unsigned long)TRAP_sig(sigcontext), (unsigned long)ERROR_sig(sigcontext) );
++    }
++
+     status = send_debug_event( rec, context, TRUE, TRUE );
+     if (status == DBG_CONTINUE || status == DBG_EXCEPTION_HANDLED)
+     {
