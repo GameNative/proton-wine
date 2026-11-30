@@ -11,7 +11,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="${BUILD_DIR:-$HOME/build-x86_64-linux}"
 OUTPUT_DIR="${OUTPUT_DIR:-$HOME/compiled-files-x86_64-linux}"
 LLVM_MINGW_TOOLCHAIN="${LLVM_MINGW_TOOLCHAIN:-$HOME/toolchains/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64/bin}"
-export PATH="$LLVM_MINGW_TOOLCHAIN:$PATH"
+# EXPERIMENT: the Windows side is built by MinGW GCC and binutils, so the LLVM tools stay off the PATH
 
 if command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
