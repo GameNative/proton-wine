@@ -57,6 +57,7 @@ PATCHES=(
   "x86_64-linux/EXPERIMENT_ntdll_x64_user_shared_data.patch"
   "x86_64-linux/EXPERIMENT_ntdll_sleep_scale.patch"
   "x86_64-linux/EXPERIMENT_ntdll_trace_callback_exceptions.patch"
+  "x86_64-linux/EXPERIMENT_winhttp_trace_small_reply.patch"
 )
 
 # Every arm64ec-list patch that touches the protocol must be accounted for here, or the two

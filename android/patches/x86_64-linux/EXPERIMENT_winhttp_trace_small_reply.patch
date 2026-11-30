@@ -1,0 +1,12 @@
+diff --git a/dlls/winhttp/request.c b/dlls/winhttp/request.c
+index 731e1b2..2e66e7a 100644
+--- a/dlls/winhttp/request.c
++++ b/dlls/winhttp/request.c
+@@ -2030,6 +2030,7 @@ static DWORD read_data( struct request *request, void *buffer, DWORD size, DWORD
+ 
+ done:
+     TRACE( "retrieved %u bytes (%I64u/%I64u)\n", bytes_read, request->content_read, request->content_length );
++    if (bytes_read && request->content_length <= 256) TRACE( "small reply body: %s\n", debugstr_an( buffer, bytes_read ) );
+     if (end_of_read_data( request )) finished_reading( request );
+     if (async)
+     {
