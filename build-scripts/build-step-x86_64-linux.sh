@@ -52,6 +52,7 @@ PATCHES=(
   "x86_64-linux/ntdll_reserve_unreserved_low.patch"
   "x86_64-linux/ntdll_native_area_windows_views.patch"
   "x86_64-linux/ntdll_process_routing_nt_path.patch"
+  "x86_64-linux/ntdll_int2e_syscall.patch"
 )
 
 # Every arm64ec-list patch that touches the protocol must be accounted for here, or the two

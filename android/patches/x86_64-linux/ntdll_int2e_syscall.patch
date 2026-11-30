@@ -1,0 +1,78 @@
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+index 032d43b..5f21c7e 100644
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2043,22 +2043,17 @@ static inline DWORD is_privileged_instr( CONTEXT *context )
+     return 0;
+ }
+ 
+-#ifdef HAVE_SECCOMP
+-static void sigsys_handler( int signal, siginfo_t *siginfo, void *sigcontext )
++/***********************************************************************
++ *           handle_syscall_opcode
++ *
++ * Enter the syscall dispatcher for a system call instruction executed outside of ntdll.
++ * The context is that of the instruction after it.
++ */
++static void handle_syscall_opcode( ucontext_t *ucontext )
+ {
+     extern const void *__wine_syscall_dispatcher_prolog_end_ptr;
+-    ucontext_t *ucontext = init_handler( sigcontext );
+     struct syscall_frame *frame = get_syscall_frame();
+ 
+-    TRACE_(seh)("SIGSYS, rax %#llx, rip %#llx.\n", RAX_sig(ucontext), RIP_sig(ucontext));
+-
+-    if (RAX_sig(ucontext) == 0xffff)
+-    {
+-        /* Test syscall from the Unix side (install_bpf). */
+-        RAX_sig(ucontext) = STATUS_INVALID_PARAMETER;
+-        return;
+-    }
+-
+     frame->rip = RIP_sig(ucontext) + 0xb;
+     frame->rcx = RIP_sig(ucontext);
+     frame->eflags = EFL_sig(ucontext);
+@@ -2073,6 +2068,23 @@ static void sigsys_handler( int signal, siginfo_t *siginfo, void *sigcontext )
+     }
+     RIP_sig(ucontext) = (ULONG64)__wine_syscall_dispatcher_prolog_end_ptr;
+ }
++
++#ifdef HAVE_SECCOMP
++static void sigsys_handler( int signal, siginfo_t *siginfo, void *sigcontext )
++{
++    ucontext_t *ucontext = init_handler( sigcontext );
++
++    TRACE_(seh)("SIGSYS, rax %#llx, rip %#llx.\n", RAX_sig(ucontext), RIP_sig(ucontext));
++
++    if (RAX_sig(ucontext) == 0xffff)
++    {
++        /* Test syscall from the Unix side (install_bpf). */
++        RAX_sig(ucontext) = STATUS_INVALID_PARAMETER;
++        return;
++    }
++
++    handle_syscall_opcode( ucontext );
++}
+ #endif
+ 
+ #ifdef HAVE_SECCOMP
+@@ -2260,6 +2272,19 @@ static inline BOOL handle_interrupt( ucontext_t *sigcontext, EXCEPTION_RECORD *r
+     case 0x2c:
+         rec->ExceptionCode = STATUS_ASSERTION_FAILURE;
+         break;
++    case 0x2e:
++        /* the legacy system call interrupt */
++        if (CS_sig(sigcontext) != cs64_sel)
++        {
++            rec->ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
++            rec->ExceptionAddress = (void *)context->Rip;
++            rec->NumberParameters = 0;
++            break;
++        }
++        TRACE_(seh)( "int $0x2e, rax %#llx, rip %#llx.\n", RAX_sig(sigcontext), RIP_sig(sigcontext) );
++        RIP_sig(sigcontext) += 2;
++        handle_syscall_opcode( sigcontext );
++        return TRUE;
+     case 0x2d:
+         if (CS_sig(sigcontext) == cs64_sel)
+         {
