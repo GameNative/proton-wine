@@ -271,7 +271,6 @@ do
       "common/dlls_win32u_clipboard_c.patch"
 
       # fexcore patch
-      "arm64ec/dlls_ntdll_loader_c.patch"
       "arm64ec/dlls_ntdll_unix_loader_c.patch"
 
       # FEX unixlib loader (MemoryWineLoadUnixLibByName) support patches
