@@ -1,0 +1,38 @@
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index f65f50e..4ec3214 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -458,7 +458,7 @@ static const char *hybrid_loader_for( const RTL_USER_PROCESS_PARAMETERS *params,
+     const char *native_exes = getenv( "WINE_HYBRID_NATIVE_EXES" );
+     const UNICODE_STRING *image = &params->ImagePathName;
+     const char *ret = NULL;
+-    char *path;
++    char *path, *name;
+     int len;
+ 
+     if (!x64_loader && !native_loader) return NULL;
+@@ -467,18 +467,21 @@ static const char *hybrid_loader_for( const RTL_USER_PROCESS_PARAMETERS *params,
+     len = ntdll_wcstoumbs( image->Buffer, image->Length / sizeof(WCHAR), path, image->Length * 3, FALSE );
+     if (len < 0) len = 0;
+     path[len] = 0;
++    /* the lists hold DOS paths; a process can also be created with an NT path */
++    name = path;
++    if (!strncmp( name, "\\??\\", 4 ) || !strncmp( name, "\\\\?\\", 4 )) name += 4;
+ 
+ #ifdef __x86_64__
+     if (native_loader &&
+         ((pe_info->machine == IMAGE_FILE_MACHINE_I386 && !hybrid_is_il_64bit( pe_info )) ||
+-         (!(x64_exes && hybrid_list_match( x64_exes, path )) &&
++         (!(x64_exes && hybrid_list_match( x64_exes, name )) &&
+           (pe_info->machine == IMAGE_FILE_MACHINE_ARM64 || pe_info->is_hybrid ||
+-           (native_exes && hybrid_list_match( native_exes, path ))))))
++           (native_exes && hybrid_list_match( native_exes, name ))))))
+         ret = "WINE_HYBRID_NATIVE";
+ #else
+     if (x64_loader && x64_exes &&
+         ((pe_info->machine == IMAGE_FILE_MACHINE_AMD64 && !pe_info->is_hybrid) || hybrid_is_il_64bit( pe_info )) &&
+-        hybrid_list_match( x64_exes, path ))
++        hybrid_list_match( x64_exes, name ))
+         ret = "WINE_HYBRID_X64";
+ #endif
+     TRACE( "%s machine %04x hybrid %u flags %02x -> %s\n", debugstr_a(path), pe_info->machine, pe_info->is_hybrid,
