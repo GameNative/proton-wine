@@ -86,7 +86,8 @@ for arg in "$@"; do
     cd "$BUILD_DIR"
     "$PROJECT_ROOT/configure" \
       --enable-win64 \
-      --with-mingw=clang \
+      --with-mingw \
+      x86_64_CC=/usr/bin/x86_64-w64-mingw32-gcc \
       --prefix="$OUTPUT_DIR" \
       --disable-tests \
       --disable-winemenubuilder \
