@@ -1,0 +1,22 @@
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 5b1ed88..a0d6037 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2479,8 +2479,16 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
+ 
+         if ((when = timeout->QuadPart) < 0)
+         {
++            /* EXPERIMENT, not for merging: stretch relative sleeps to see whether a start-up phase only runs out of time */
++            static int scale = -1;
++            if (scale < 0)
++            {
++                const char *env = getenv( "WINE_EXPERIMENT_SLEEP_SCALE" );
++                scale = env ? atoi( env ) : 1;
++                if (scale < 1) scale = 1;
++            }
+             NtQuerySystemTime( &now );
+-            when = now.QuadPart - when;
++            when = now.QuadPart - when * scale;
+         }
+ 
+         /* Note that we yield after establishing the desired timeout, but
