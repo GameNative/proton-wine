@@ -11,7 +11,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="${BUILD_DIR:-$HOME/build-x86_64-linux}"
 OUTPUT_DIR="${OUTPUT_DIR:-$HOME/compiled-files-x86_64-linux}"
 LLVM_MINGW_TOOLCHAIN="${LLVM_MINGW_TOOLCHAIN:-$HOME/toolchains/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64/bin}"
-export PATH="$LLVM_MINGW_TOOLCHAIN:$PATH"
+# EXPERIMENT: Windows side by MinGW GCC; LLVM tools stay off the PATH
 
 if command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
@@ -53,6 +53,7 @@ PATCHES=(
   "x86_64-linux/ntdll_native_area_windows_views.patch"
   "x86_64-linux/ntdll_process_routing_nt_path.patch"
   "x86_64-linux/ntdll_int2e_syscall.patch"
+  "x86_64-linux/EXPERIMENT_ntdll_x64_user_shared_data.patch"
 )
 
 # Every arm64ec-list patch that touches the protocol must be accounted for here, or the two
@@ -88,7 +89,8 @@ for arg in "$@"; do
     cd "$BUILD_DIR"
     "$PROJECT_ROOT/configure" \
       --enable-win64 \
-      --with-mingw=clang \
+      --with-mingw \
+      x86_64_CC=/usr/bin/x86_64-w64-mingw32-gcc \
       --prefix="$OUTPUT_DIR" \
       --disable-tests \
       --disable-winemenubuilder \

@@ -1,0 +1,111 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index fa4c723..06520e6 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -32,6 +32,7 @@
+ #include <string.h>
+ #include <stdlib.h>
+ #include <signal.h>
++#include <pthread.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -4911,6 +4912,88 @@ done:
+ static const WCHAR shared_data_nameW[] = {'\\','K','e','r','n','e','l','O','b','j','e','c','t','s',
+                                           '\\','_','_','w','i','n','e','_','u','s','e','r','_','s','h','a','r','e','d','_','d','a','t','a',0};
+ 
++#if defined(__x86_64__) && defined(__linux__)
++/* EXPERIMENT, not for merging: a prefix made by an ARM64 Wine has an ARM64 machine in the shared data page.
++ * Give this process a copy that describes its own machine, and keep the time fields of the copy current
++ * from the server's page with a thread. */
++static const KUSER_SHARED_DATA *server_user_shared_data;
++static KUSER_SHARED_DATA *own_user_shared_data;
++
++static void copy_shared_time( volatile KSYSTEM_TIME *dst, const volatile KSYSTEM_TIME *src )
++{
++    LONG high;
++    ULONG low;
++
++    do
++    {
++        high = src->High1Time;
++        low = src->LowPart;
++    } while (high != src->High2Time);
++    dst->High2Time = high;
++    dst->LowPart = low;
++    dst->High1Time = high;
++}
++
++static void *user_shared_data_time_thread( void *arg )
++{
++    for (;;)
++    {
++        copy_shared_time( &own_user_shared_data->TimeZoneBias, &server_user_shared_data->TimeZoneBias );
++        copy_shared_time( &own_user_shared_data->SystemTime, &server_user_shared_data->SystemTime );
++        copy_shared_time( &own_user_shared_data->InterruptTime, &server_user_shared_data->InterruptTime );
++        copy_shared_time( &own_user_shared_data->TickCount, &server_user_shared_data->TickCount );
++        own_user_shared_data->TickCountLowDeprecated = server_user_shared_data->TickCountLowDeprecated;
++        usleep( 1000 );
++    }
++    return NULL;
++}
++
++static void x64_private_user_shared_data( int server_fd )
++{
++    static const char name[] = "wine-usd";
++    sigset_t set, old;
++    pthread_attr_t attr;
++    pthread_t thread;
++    void *srv, *own;
++    int fd;
++
++    if (user_shared_data->NativeProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) return;
++    if ((fd = syscall( 319 /* memfd_create */, name, 0 )) == -1) return;
++    if (ftruncate( fd, page_size ) == -1 ||
++        (own = mmap( NULL, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0 )) == MAP_FAILED)
++    {
++        close( fd );
++        return;
++    }
++    if ((srv = mmap( NULL, page_size, PROT_READ, MAP_SHARED, server_fd, 0 )) == MAP_FAILED)
++    {
++        munmap( own, page_size );
++        close( fd );
++        return;
++    }
++    memcpy( own, srv, sizeof(KUSER_SHARED_DATA) );
++    own_user_shared_data = own;
++    server_user_shared_data = srv;
++    own_user_shared_data->NativeProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
++    memset( own_user_shared_data->ProcessorFeatures, 0, sizeof(own_user_shared_data->ProcessorFeatures) );
++    init_shared_data_cpuinfo( own_user_shared_data );
++    if (user_shared_data != mmap( user_shared_data, page_size, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 0 ))
++    {
++        ERR( "failed to map the process USD\n" );
++        exit(1);
++    }
++    close( fd );
++    sigfillset( &set );
++    pthread_sigmask( SIG_BLOCK, &set, &old );
++    pthread_attr_init( &attr );
++    pthread_attr_setdetachstate( &attr, PTHREAD_CREATE_DETACHED );
++    pthread_create( &thread, &attr, user_shared_data_time_thread, NULL );
++    pthread_attr_destroy( &attr );
++    pthread_sigmask( SIG_SETMASK, &old, NULL );
++    ERR( "x86-64 copy of the user shared data in use\n" );
++}
++#endif
++
+ /***********************************************************************
+  *           virtual_map_user_shared_data
+  */
+@@ -4933,6 +5016,9 @@ void virtual_map_user_shared_data(void)
+         ERR( "failed to remap the process USD: %d\n", res );
+         exit(1);
+     }
++#if defined(__x86_64__) && defined(__linux__)
++    x64_private_user_shared_data( fd );
++#endif
+     if (needs_close) close( fd );
+     NtClose( section );
+ }
