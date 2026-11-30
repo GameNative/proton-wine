@@ -1,0 +1,385 @@
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 0a81d2e..0816b96 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -126,6 +126,9 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(file);
+ WINE_DECLARE_DEBUG_CHANNEL(winediag);
+ 
++unsigned int io_trace_seq;
++#define IO_TRACE_SEQ() (TRACE_ON(file) ? __atomic_add_fetch( &io_trace_seq, 1, __ATOMIC_SEQ_CST ) : 0)
++
+ #define MAX_DOS_DRIVES 26
+ 
+ /* just in case... */
+@@ -5165,7 +5168,7 @@ NTSTATUS WINAPI NtQueryAttributesFile( const OBJECT_ATTRIBUTES *attr, FILE_BASIC
+ /******************************************************************************
+  *              NtQueryInformationFile   (NTDLL.@)
+  */
+-NTSTATUS WINAPI NtQueryInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
++static NTSTATUS query_information_file( HANDLE handle, IO_STATUS_BLOCK *io,
+                                         void *ptr, ULONG len, FILE_INFORMATION_CLASS class )
+ {
+     static const size_t info_sizes[FileMaximumInformation] =
+@@ -5256,8 +5259,6 @@ NTSTATUS WINAPI NtQueryInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
+     unsigned int options;
+     unsigned int status;
+ 
+-    TRACE( "(%p,%p,%p,0x%08x,0x%08x)\n", handle, io, ptr, len, class);
+-
+     io->Information = 0;
+ 
+     if (class == WineFileUnixNameInformation)
+@@ -5421,6 +5422,18 @@ NTSTATUS WINAPI NtQueryInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
+     return io->Status = status;
+ }
+ 
++NTSTATUS WINAPI NtQueryInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
++                                        void *ptr, ULONG len, FILE_INFORMATION_CLASS class )
++{
++    NTSTATUS status;
++
++    TRACE( "(%p,%p,%p,0x%08x,0x%08x)\n", handle, io, ptr, len, class);
++
++    status = query_information_file( handle, io, ptr, len, class );
++    if (NT_ERROR(status)) TRACE( "handle %p class %u failed %#x\n", handle, class, (unsigned int)status );
++    return status;
++}
++
+ 
+ /******************************************************************************
+  *              NtSetInformationFile   (NTDLL.@)
+@@ -5555,6 +5568,8 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
+                 status = wine_server_call( req );
+             }
+             SERVER_END_REQ;
++            TRACE( "handle %p FileCompletionInformation port %p key %#lx -> %#x\n",
++                   handle, info->CompletionPort, (ULONG_PTR)info->CompletionKey, status );
+         }
+         else status = STATUS_INVALID_PARAMETER_3;
+         break;
+@@ -5574,6 +5589,8 @@ NTSTATUS WINAPI NtSetInformationFile( HANDLE handle, IO_STATUS_BLOCK *io,
+                 status = wine_server_call( req );
+             }
+             SERVER_END_REQ;
++            TRACE( "handle %p FileIoCompletionNotificationInformation flags %#x -> %#x\n",
++                   handle, (unsigned int)info->Flags, status );
+         }
+         else status = STATUS_INFO_LENGTH_MISMATCH;
+         break;
+@@ -6207,8 +6224,11 @@ static unsigned int register_async_file_read( HANDLE handle, HANDLE event,
+     return status;
+ }
+ 
+-static void add_completion( HANDLE handle, ULONG_PTR value, NTSTATUS status, ULONG info, BOOL async )
++static unsigned int post_completion( HANDLE handle, ULONG_PTR value, NTSTATUS status, ULONG info, BOOL async,
++                                     unsigned int *seq )
+ {
++    unsigned int ret;
++
+     SERVER_START_REQ( add_fd_completion )
+     {
+         req->handle      = wine_server_obj_handle( handle );
+@@ -6216,9 +6236,19 @@ static void add_completion( HANDLE handle, ULONG_PTR value, NTSTATUS status, ULO
+         req->status      = status;
+         req->information = info;
+         req->async       = async;
+-        wine_server_call( req );
++        ret = wine_server_call( req );
+     }
+     SERVER_END_REQ;
++    *seq = IO_TRACE_SEQ();
++    return ret;
++}
++
++static void add_completion( HANDLE handle, ULONG_PTR value, NTSTATUS status, ULONG info, BOOL async )
++{
++    unsigned int seq, ret = post_completion( handle, value, status, info, async, &seq );
++
++    TRACE( "handle %p cvalue %#lx status %#x info %u async %d -> %#x seq %u\n",
++           handle, value, (unsigned int)status, (unsigned int)info, async, ret, seq );
+ }
+ 
+ /* notify direct completion of async and close the wait handle if it is no longer needed */
+@@ -6532,6 +6562,7 @@ NTSTATUS WINAPI NtReadFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, vo
+     enum server_fd_type type;
+     ULONG_PTR cvalue = apc ? 0 : (ULONG_PTR)apc_user;
+     BOOL send_completion = FALSE, async_read, timeout_init_done = FALSE;
++    unsigned int comp_ret = 0, comp_seq = 0, ret_seq;
+ 
+     TRACE( "(%p,%p,%p,%p,%p,%p,0x%08x,%p,%p)\n",
+            handle, event, apc, apc_user, io, buffer, length, offset, key );
+@@ -6539,7 +6570,11 @@ NTSTATUS WINAPI NtReadFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, vo
+     if (!io) return STATUS_ACCESS_VIOLATION;
+ 
+     status = server_get_unix_fd( handle, FILE_READ_DATA, &unix_handle, &needs_close, &type, &options );
+-    if (status && status != STATUS_BAD_DEVICE_TYPE) return status;
++    if (status && status != STATUS_BAD_DEVICE_TYPE)
++    {
++        TRACE( "handle %p io %p apc_user %p: no unix fd, returning %#x\n", handle, io, apc_user, status );
++        return status;
++    }
+ 
+     if (!virtual_check_buffer_for_write( buffer, length )) return STATUS_ACCESS_VIOLATION;
+ 
+@@ -6721,7 +6756,12 @@ err:
+             ? STATUS_PENDING : status;
+ 
+     if (send_completion && async_read)
+-        add_completion( handle, cvalue, status, total, ret_status == STATUS_PENDING );
++        comp_ret = post_completion( handle, cvalue, status, total, ret_status == STATUS_PENDING, &comp_seq );
++    ret_seq = IO_TRACE_SEQ();
++    TRACE( "handle %p io %p apc_user %p type %u async %d status %#x total %u -> ret_status %#x; "
++           "completion %d cvalue %#lx (-> %#x seq %u) return seq %u\n",
++           handle, io, apc_user, type, async_read, status, total, ret_status,
++           send_completion && async_read, cvalue, comp_ret, comp_seq, ret_seq );
+     return ret_status;
+ }
+ 
+@@ -7412,9 +7452,13 @@ static NTSTATUS cancel_io( HANDLE handle, IO_STATUS_BLOCK *io, IO_STATUS_BLOCK *
+  */
+ NTSTATUS WINAPI NtCancelIoFile( HANDLE handle, IO_STATUS_BLOCK *io_status )
+ {
++    NTSTATUS status;
++
+     TRACE( "%p %p\n", handle, io_status );
+ 
+-    return cancel_io( handle, NULL, io_status, TRUE );
++    status = cancel_io( handle, NULL, io_status, TRUE );
++    if (NT_ERROR(status)) TRACE( "handle %p failed %#x\n", handle, (unsigned int)status );
++    return status;
+ }
+ 
+ 
+@@ -7423,12 +7467,16 @@ NTSTATUS WINAPI NtCancelIoFile( HANDLE handle, IO_STATUS_BLOCK *io_status )
+  */
+ NTSTATUS WINAPI NtCancelIoFileEx( HANDLE handle, IO_STATUS_BLOCK *io, IO_STATUS_BLOCK *io_status )
+ {
++    NTSTATUS status;
++
+     TRACE( "%p %p %p\n", handle, io, io_status );
+ 
+     if (ac_odyssey && !cancel_async_file_read( handle, io ))
+         return (io_status->Status = STATUS_SUCCESS);
+ 
+-    return cancel_io( handle, io, io_status, FALSE );
++    status = cancel_io( handle, io, io_status, FALSE );
++    if (NT_ERROR(status)) TRACE( "handle %p io %p failed %#x\n", handle, io, (unsigned int)status );
++    return status;
+ }
+ 
+ 
+@@ -8202,13 +8250,11 @@ static void *put_object_type_info( OBJECT_TYPE_INFORMATION *p, struct object_typ
+ /**************************************************************************
+  *           NtQueryObject   (NTDLL.@)
+  */
+-NTSTATUS WINAPI NtQueryObject( HANDLE handle, OBJECT_INFORMATION_CLASS info_class,
+-                               void *ptr, ULONG len, ULONG *used_len )
++static NTSTATUS query_object( HANDLE handle, OBJECT_INFORMATION_CLASS info_class,
++                              void *ptr, ULONG len, ULONG *used_len )
+ {
+     unsigned int status;
+ 
+-    TRACE("(%p,0x%08x,%p,0x%08x,%p)\n", handle, info_class, ptr, len, used_len);
+-
+     if (used_len) *used_len = 0;
+ 
+     switch (info_class)
+@@ -8370,6 +8416,18 @@ NTSTATUS WINAPI NtQueryObject( HANDLE handle, OBJECT_INFORMATION_CLASS info_clas
+     return status;
+ }
+ 
++NTSTATUS WINAPI NtQueryObject( HANDLE handle, OBJECT_INFORMATION_CLASS info_class,
++                               void *ptr, ULONG len, ULONG *used_len )
++{
++    NTSTATUS status;
++
++    TRACE("(%p,0x%08x,%p,0x%08x,%p)\n", handle, info_class, ptr, len, used_len);
++
++    status = query_object( handle, info_class, ptr, len, used_len );
++    if (NT_ERROR(status)) TRACE( "handle %p class %u failed %#x\n", handle, info_class, (unsigned int)status );
++    return status;
++}
++
+ 
+ /**************************************************************************
+  *           NtSetInformationObject   (NTDLL.@)
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index a0d6037..7bfacbe 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -75,6 +75,10 @@
+ #include "fsync.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(sync);
++WINE_DECLARE_DEBUG_CHANNEL(file);
++
++extern unsigned int io_trace_seq;
++#define IO_TRACE_SEQ() (TRACE_ON(file) ? __atomic_add_fetch( &io_trace_seq, 1, __ATOMIC_SEQ_CST ) : 0)
+ 
+ HANDLE keyed_event = 0;
+ int inproc_device_fd = -1;
+@@ -2332,8 +2336,8 @@ NTSTATUS WINAPI NtQueryTimer( HANDLE handle, TIMER_INFORMATION_CLASS class,
+ /******************************************************************
+  *		NtWaitForMultipleObjects (NTDLL.@)
+  */
+-NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WAIT_TYPE type,
+-                                          BOOLEAN alertable, const LARGE_INTEGER *timeout )
++static NTSTATUS wait_for_multiple_objects( DWORD count, const HANDLE *handles, WAIT_TYPE type,
++                                           BOOLEAN alertable, const LARGE_INTEGER *timeout )
+ {
+     union select_op select_op;
+     UINT i, flags = SELECT_INTERRUPTIBLE;
+@@ -2373,7 +2377,7 @@ NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WA
+ /******************************************************************
+  *		NtWaitForSingleObject (NTDLL.@)
+  */
+-NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
++static NTSTATUS wait_for_single_object( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
+ {
+     union select_op select_op;
+     UINT flags = SELECT_INTERRUPTIBLE;
+@@ -2399,8 +2403,8 @@ NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const L
+ /******************************************************************
+  *		NtSignalAndWaitForSingleObject (NTDLL.@)
+  */
+-NTSTATUS WINAPI NtSignalAndWaitForSingleObject( HANDLE signal, HANDLE wait,
+-                                                BOOLEAN alertable, const LARGE_INTEGER *timeout )
++static NTSTATUS signal_and_wait_for_single_object( HANDLE signal, HANDLE wait,
++                                                   BOOLEAN alertable, const LARGE_INTEGER *timeout )
+ {
+     union select_op select_op;
+     UINT flags = SELECT_INTERRUPTIBLE;
+@@ -2420,6 +2424,42 @@ NTSTATUS WINAPI NtSignalAndWaitForSingleObject( HANDLE signal, HANDLE wait,
+     return server_wait( &select_op, sizeof(select_op.signal_and_wait), flags, timeout );
+ }
+ 
++NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WAIT_TYPE type,
++                                          BOOLEAN alertable, const LARGE_INTEGER *timeout )
++{
++    NTSTATUS ret = wait_for_multiple_objects( count, handles, type, alertable, timeout );
++
++    if (NT_ERROR(ret) && TRACE_ON(file))
++    {
++        UINT i;
++        TRACE_(file)( "type %u, alertable %u, count %u, timeout %s -> %#x\n",
++                      type, alertable, (unsigned int)count, debugstr_timeout(timeout), (unsigned int)ret );
++        for (i = 0; i < count && i < MAXIMUM_WAIT_OBJECTS; i++) TRACE_(file)( "  handle[%u] %p\n", i, handles[i] );
++    }
++    return ret;
++}
++
++NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
++{
++    NTSTATUS ret = wait_for_single_object( handle, alertable, timeout );
++
++    if (NT_ERROR(ret))
++        TRACE_(file)( "handle %p, alertable %u, timeout %s -> %#x\n",
++                      handle, alertable, debugstr_timeout(timeout), (unsigned int)ret );
++    return ret;
++}
++
++NTSTATUS WINAPI NtSignalAndWaitForSingleObject( HANDLE signal, HANDLE wait,
++                                                BOOLEAN alertable, const LARGE_INTEGER *timeout )
++{
++    NTSTATUS ret = signal_and_wait_for_single_object( signal, wait, alertable, timeout );
++
++    if (NT_ERROR(ret))
++        TRACE_(file)( "signal %p, wait %p, alertable %u, timeout %s -> %#x\n",
++                      signal, wait, alertable, debugstr_timeout(timeout), (unsigned int)ret );
++    return ret;
++}
++
+ 
+ /******************************************************************
+  *		NtYieldExecution (NTDLL.@)
+@@ -2781,6 +2821,7 @@ NTSTATUS WINAPI NtCreateIoCompletion( HANDLE *handle, ACCESS_MASK access, OBJECT
+         *handle = wine_server_ptr_handle( reply->handle );
+     }
+     SERVER_END_REQ;
++    TRACE_(file)( "port %p threads %u -> %#x\n", *handle, (unsigned int)threads, status );
+ 
+     free( objattr );
+     return status;
+@@ -2832,6 +2873,12 @@ NTSTATUS WINAPI NtSetIoCompletion( HANDLE handle, ULONG_PTR key, ULONG_PTR value
+         ret = wine_server_call( req );
+     }
+     SERVER_END_REQ;
++    if (TRACE_ON(file))
++    {
++        unsigned int seq = IO_TRACE_SEQ();
++        TRACE_(file)( "port %p key %#lx value %#lx status %#x count %#lx -> %#x seq %u\n",
++                      handle, key, value, (unsigned int)status, count, ret, seq );
++    }
+     return ret;
+ }
+ 
+@@ -2862,13 +2909,19 @@ NTSTATUS WINAPI NtSetIoCompletionEx( HANDLE completion_handle, HANDLE completion
+         ret = wine_server_call( req );
+     }
+     SERVER_END_REQ;
++    if (TRACE_ON(file))
++    {
++        unsigned int seq = IO_TRACE_SEQ();
++        TRACE_(file)( "port %p key %#lx value %#lx status %#x count %#lx -> %#x seq %u\n",
++                      completion_handle, key, value, (unsigned int)status, count, ret, seq );
++    }
+     return ret;
+ }
+ 
+ /***********************************************************************
+  *             NtRemoveIoCompletion (NTDLL.@)
+  */
+-NTSTATUS WINAPI NtRemoveIoCompletion( HANDLE handle, ULONG_PTR *key, ULONG_PTR *value,
++static NTSTATUS remove_io_completion( HANDLE handle, ULONG_PTR *key, ULONG_PTR *value,
+                                       IO_STATUS_BLOCK *io, LARGE_INTEGER *timeout )
+ {
+     HANDLE wait_handle = NULL;
+@@ -2917,6 +2970,26 @@ NTSTATUS WINAPI NtRemoveIoCompletion( HANDLE handle, ULONG_PTR *key, ULONG_PTR *
+ }
+ 
+ 
++NTSTATUS WINAPI NtRemoveIoCompletion( HANDLE handle, ULONG_PTR *key, ULONG_PTR *value,
++                                      IO_STATUS_BLOCK *io, LARGE_INTEGER *timeout )
++{
++    NTSTATUS status = remove_io_completion( handle, key, value, io, timeout );
++
++    if (TRACE_ON(file) && !(status == STATUS_TIMEOUT && timeout && !timeout->QuadPart))
++    {
++        unsigned int seq = IO_TRACE_SEQ();
++        if (status == STATUS_SUCCESS)
++            TRACE_(file)( "port %p timeout %s -> %#x key %#lx value %#lx iosb %#x %#lx seq %u\n",
++                          handle, debugstr_timeout(timeout), (unsigned int)status, *key, *value,
++                          (unsigned int)io->Status, (ULONG_PTR)io->Information, seq );
++        else
++            TRACE_(file)( "port %p timeout %s -> %#x seq %u\n",
++                          handle, debugstr_timeout(timeout), (unsigned int)status, seq );
++    }
++    return status;
++}
++
++
+ /***********************************************************************
+  *             NtRemoveIoCompletionEx (NTDLL.@)
+  */
+@@ -2986,6 +3059,20 @@ NTSTATUS WINAPI NtRemoveIoCompletionEx( HANDLE handle, FILE_IO_COMPLETION_INFORM
+ 
+ done:
+     *written = i ? i : 1;
++    if (TRACE_ON(file) && !(status == STATUS_TIMEOUT && timeout && !timeout->QuadPart))
++    {
++        unsigned int seq = IO_TRACE_SEQ();
++        ULONG j;
++
++        TRACE_(file)( "port %p count %u timeout %s alertable %u -> %#x n %u seq %u\n",
++                      handle, (unsigned int)count, debugstr_timeout(timeout), alertable, status,
++                      (unsigned int)i, seq );
++        for (j = 0; j < i; j++)
++            TRACE_(file)( "  [%u] key %#lx value %#lx iosb %#x %#lx\n", (unsigned int)j,
++                          info[j].CompletionKey, info[j].CompletionValue,
++                          (unsigned int)info[j].IoStatusBlock.Status,
++                          (ULONG_PTR)info[j].IoStatusBlock.Information );
++    }
+     return status;
+ }
+ 
