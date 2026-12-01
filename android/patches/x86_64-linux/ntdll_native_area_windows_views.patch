@@ -1,5 +1,5 @@
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index a366a6e..fa4c723 100644
+index a366a6e..c75c76f 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
 @@ -2554,7 +2554,9 @@ static NTSTATUS map_view( struct file_view **view_ret, void *base, size_t size,
@@ -13,16 +13,20 @@ index a366a6e..fa4c723 100644
          {
              /* Private memory wholly above the probed host limit, which is below the Windows limit on hosts with
               * a smaller address space: let the host (or an emulator) decide, and report a refusal as before. */
-@@ -3928,11 +3930,18 @@ static void *alloc_virtual_heap( SIZE_T size )
+@@ -3928,11 +3930,22 @@ static void *alloc_virtual_heap( SIZE_T size )
   * below that limit too. Split the host address space instead: the upper half is left to the host, the
   * lower half is reserved for Windows views, so that native code cannot be mapped there and Windows views
   * are not placed above it. Nothing is changed if native code is already executable in the lower half.
 + *
-+ * The first 4 GiB of the upper half are reserved for Windows views too, for views at an address that the
++ * The first 4 GiB of the upper half are kept for Windows views too, for views at an address that the
 + * application chooses: code that wants memory next to a module at the top of the lower half asks for it
 + * there, and its system calls must be trapped like any other. This matches a 47-bit host, where the filter
 + * also traps the first 4 GiB above the highest module addresses. That range is used this way only when
-+ * no native code is mapped in it.
++ * no native code is mapped in it. It is not reserved: Wine places no view there by itself, and native code
++ * that looks for free pages next to a module's code (with MAP_FIXED_NOREPLACE, at growing distances) must
++ * find them there, as it does without this range. Reserved, it left no free page within 4 GiB of the
++ * topmost modules, and such a search did not end. System calls from pages that native code maps there are
++ * trapped too.
   */
  static void init_native_area(void)
  {
@@ -32,7 +36,7 @@ index a366a6e..fa4c723 100644
      unsigned long map_start, map_end;
      char line[512], perms[5];
      char *gaps[16][2], *cur;
-@@ -3945,8 +3954,14 @@ static void init_native_area(void)
+@@ -3945,8 +3958,14 @@ static void init_native_area(void)
      while (fgets( line, sizeof(line), f ))
      {
          if (sscanf( line, "%lx-%lx %4s", &map_start, &map_end, perms ) != 3 || perms[2] != 'x') continue;
@@ -48,25 +52,7 @@ index a366a6e..fa4c723 100644
          ERR( "native code at %lx-%lx, not splitting the address space at %p.\n", map_start, map_end, start );
          fclose( f );
          return;
-@@ -3957,7 +3972,7 @@ static void init_native_area(void)
-     cur = (char *)0x10000;
-     LIST_FOR_EACH_ENTRY( area, &reserved_areas, struct reserved_area, entry )
-     {
--        if ((char *)area->base >= start) break;
-+        if ((char *)area->base >= native) break;
-         if ((char *)area->base > cur && count < ARRAY_SIZE(gaps))
-         {
-             gaps[count][0] = cur;
-@@ -3965,16 +3980,16 @@ static void init_native_area(void)
-         }
-         if ((char *)area->base + area->size > cur) cur = (char *)area->base + area->size;
-     }
--    if (cur < start && count < ARRAY_SIZE(gaps))
-+    if (cur < native && count < ARRAY_SIZE(gaps))
-     {
-         gaps[count][0] = cur;
--        gaps[count++][1] = start;
-+        gaps[count++][1] = native;
+@@ -3972,9 +3991,9 @@ static void init_native_area(void)
      }
      for (i = 0; i < count; i++) reserve_area( gaps[i][0], gaps[i][1] );
      host_addr_space_limit = start;
