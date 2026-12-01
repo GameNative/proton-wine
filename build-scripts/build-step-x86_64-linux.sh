@@ -10,8 +10,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="${BUILD_DIR:-$HOME/build-x86_64-linux}"
 OUTPUT_DIR="${OUTPUT_DIR:-$HOME/compiled-files-x86_64-linux}"
-LLVM_MINGW_TOOLCHAIN="${LLVM_MINGW_TOOLCHAIN:-$HOME/toolchains/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64/bin}"
-export PATH="$LLVM_MINGW_TOOLCHAIN:$PATH"
 
 if command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
@@ -85,9 +83,12 @@ for arg in "$@"; do
 
     mkdir -p "$BUILD_DIR"
     cd "$BUILD_DIR"
+    # The Windows side is built with MinGW GCC: an application that derives a system call
+    # number from ntdll.dll gets a wrong one from the clang/lld build of the same source.
     "$PROJECT_ROOT/configure" \
       --enable-win64 \
-      --with-mingw=clang \
+      --with-mingw \
+      x86_64_CC=/usr/bin/x86_64-w64-mingw32-gcc \
       --prefix="$OUTPUT_DIR" \
       --disable-tests \
       --disable-winemenubuilder \
