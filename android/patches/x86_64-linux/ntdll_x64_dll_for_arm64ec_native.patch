@@ -70,12 +70,14 @@ index 2d5d8a3..35bd1f5 100644
  /***********************************************************************
   *           load_builtin
   *
-@@ -1786,6 +1840,30 @@ NTSTATUS load_builtin( const struct pe_image_info *image_info, UNICODE_STRING *n
+@@ -1786,6 +1840,34 @@ NTSTATUS load_builtin( const struct pe_image_info *image_info, UNICODE_STRING *n
      }
  #endif
  
 +#ifdef __x86_64__
-+    /* the same for a native ARM64X/ARM64EC dll: use an x86-64 one of the same name, else the builtin */
++    /* the same for a native ARM64X/ARM64EC dll: use an x86-64 one of the same name, else the builtin.
++     * An x86-64 image that only carries ARM64EC code next to its x86-64 code (an application's own
++     * dll) has neither: load the file, as Wine does on an x86-64 host. */
 +    if (!image_info->wine_builtin && !image_info->wine_fakedll && image_info->is_hybrid &&
 +        loadorder != LO_BUILTIN)
 +    {
@@ -85,16 +87,18 @@ index 2d5d8a3..35bd1f5 100644
 +                                       current_machine, machine, FALSE, offset );
 +        if (status == STATUS_DLL_NOT_FOUND || status == STATUS_NOT_SUPPORTED)
 +            status = load_hybrid_substitute( nt_name, module, size, info, limit_low, limit_high, machine, offset );
-+        if (status != STATUS_DLL_NOT_FOUND) return status;
-+        if (loadorder == LO_NATIVE)
++        if (status == STATUS_DLL_NOT_FOUND && loadorder == LO_NATIVE_BUILTIN)
++            status = find_builtin_dll( nt_name, exp_name, module, size, info, limit_low, limit_high,
++                                       current_machine, machine, FALSE, offset );
++        if (status != STATUS_DLL_NOT_FOUND && status != STATUS_NOT_SUPPORTED) return status;
++        if (image_info->machine != current_machine)
 +        {
 +            ERR( "%s is a native %04x dll and has no x86-64 replacement\n", debugstr_us(nt_name), image_info->machine );
-+            return STATUS_INVALID_IMAGE_FORMAT;
++            return loadorder == LO_NATIVE ? STATUS_INVALID_IMAGE_FORMAT : STATUS_DLL_NOT_FOUND;
 +        }
-+        TRACE_(loaddll)( "%s: native %04x dll, no x86-64 replacement, using the builtin\n",
-+                         debugstr_us(nt_name), image_info->machine );
-+        search_machine = current_machine;
-+        loadorder = LO_BUILTIN;
++        TRACE_(loaddll)( "%s: x86-64 image with ARM64EC code, no x86-64 replacement, loading the file\n",
++                         debugstr_us(nt_name) );
++        return STATUS_IMAGE_ALREADY_LOADED;
 +    }
 +#endif
 +
