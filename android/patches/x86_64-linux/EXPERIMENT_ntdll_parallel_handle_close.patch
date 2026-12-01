@@ -1,0 +1,138 @@
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index a5a55ae..e0c5a7c 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -109,6 +109,14 @@ static int fd_socket = -1;  /* socket to exchange file descriptors with the serv
+ static int initial_cwd = -1;
+ static pid_t server_pid;
+ pthread_mutex_t fd_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
++/* NtClose and NtDuplicateObject with DUPLICATE_CLOSE_SOURCE hold this for reading, so they do not
++ * serialize on fd_cache_mutex. Every fd_cache_mutex section also holds it for writing, so nothing can
++ * be cached again between a closer's cache removal and its server-side close. Writers are preferred. */
++#ifdef PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP
++static pthread_rwlock_t fd_cache_close_lock = PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP;
++#else
++static pthread_rwlock_t fd_cache_close_lock = PTHREAD_RWLOCK_INITIALIZER;
++#endif
+ 
+ /* atomically exchange a 64-bit value */
+ static inline LONG64 interlocked_xchg64( LONG64 *dest, LONG64 val )
+@@ -339,6 +347,7 @@ void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
+ {
+     pthread_sigmask( SIG_BLOCK, &server_block_set, sigset );
+     mutex_lock( mutex );
++    if (mutex == &fd_cache_mutex && !process_exiting) pthread_rwlock_wrlock( &fd_cache_close_lock );
+ }
+ 
+ 
+@@ -347,11 +356,26 @@ void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
+  */
+ void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset )
+ {
++    if (mutex == &fd_cache_mutex && !process_exiting) pthread_rwlock_unlock( &fd_cache_close_lock );
+     mutex_unlock( mutex );
+     pthread_sigmask( SIG_SETMASK, sigset, NULL );
+ }
+ 
+ 
++/* section for closing handles: excludes fd_cache_mutex sections, not other closers */
++static void enter_handle_close_section( sigset_t *sigset )
++{
++    pthread_sigmask( SIG_BLOCK, &server_block_set, sigset );
++    if (!process_exiting) pthread_rwlock_rdlock( &fd_cache_close_lock );
++}
++
++static void leave_handle_close_section( sigset_t *sigset )
++{
++    if (!process_exiting) pthread_rwlock_unlock( &fd_cache_close_lock );
++    pthread_sigmask( SIG_SETMASK, sigset, NULL );
++}
++
++
+ /***********************************************************************
+  *              wait_select_reply
+  *
+@@ -1913,14 +1937,13 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+         return result.dup_handle.status;
+     }
+ 
+-    /* hold fd_cache_mutex to prevent the fd from being added again between the
+-     * call to remove_fd_from_cache and close_handle */
+-    server_enter_uninterrupted_section( &fd_cache_mutex, &sigset );
+-
+-    /* always remove the cached fd; if the server request fails we'll just
+-     * retrieve it again */
++    /* prevent the fd from being added again between the call to remove_fd_from_cache
++     * and close_handle */
+     if (options & DUPLICATE_CLOSE_SOURCE)
+     {
++        enter_handle_close_section( &sigset );
++        /* always remove the cached fd; if the server request fails we'll just
++         * retrieve it again */
+         fd = remove_fd_from_cache( source );
+         close_inproc_sync( source );
+     }
+@@ -1943,7 +1966,7 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+     /* a duplicated socket loses the receive fast path on its next receive */
+     sock_recv_fastpath_forget( source );
+ 
+-    server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
++    if (options & DUPLICATE_CLOSE_SOURCE) leave_handle_close_section( &sigset );
+ 
+     if (fd != -1) close( fd );
+     return ret;
+@@ -1992,9 +2015,9 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
+     if (HandleToLong( handle ) >= ~5 && HandleToLong( handle ) <= ~0)
+         return STATUS_SUCCESS;
+ 
+-    /* hold fd_cache_mutex to prevent the fd from being added again between the
+-     * call to remove_fd_from_cache and close_handle */
+-    server_enter_uninterrupted_section( &fd_cache_mutex, &sigset );
++    /* prevent the fd from being added again between the call to remove_fd_from_cache
++     * and close_handle */
++    enter_handle_close_section( &sigset );
+ 
+     /* always remove the cached fd; if the server request fails we'll just
+      * retrieve it again */
+@@ -2009,7 +2032,7 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
+     SERVER_END_REQ;
+     sock_recv_fastpath_forget( handle );
+ 
+-    server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
++    leave_handle_close_section( &sigset );
+ 
+     if (fd != -1) close( fd );
+ 
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 7bfacbe..685d613 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -764,9 +764,10 @@ extern NTSTATUS check_signal_access( struct inproc_sync *sync )
+     return STATUS_OBJECT_TYPE_MISMATCH;
+ }
+ 
+-/* caller must hold fd_cache_mutex */
++/* caller must hold fd_cache_mutex or be in a handle close section */
+ void close_inproc_sync( HANDLE handle )
+ {
++    static pthread_mutex_t close_mutex = PTHREAD_MUTEX_INITIALIZER;
+     struct inproc_sync *cache;
+ 
+     if (do_fsync())
+@@ -775,6 +776,8 @@ void close_inproc_sync( HANDLE handle )
+         return;
+     }
+     if (inproc_device_fd < 0) return;
++    /* closers of the same handle may run in parallel; only one may drop the handle's reference */
++    mutex_lock( &close_mutex );
+     if ((cache = get_cached_inproc_sync( handle )))
+     {
+         cache->closed = 1;
+@@ -782,6 +785,7 @@ void close_inproc_sync( HANDLE handle )
+         release_inproc_sync( cache );
+         release_inproc_sync( cache );
+     }
++    mutex_unlock( &close_mutex );
+ }
+ 
+ static NTSTATUS inproc_release_semaphore( HANDLE handle, ULONG count, ULONG *prev_count )

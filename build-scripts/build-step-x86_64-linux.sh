@@ -59,6 +59,7 @@ PATCHES=(
   "x86_64-linux/EXPERIMENT_ntdll_trace_callback_exceptions.patch"
   "x86_64-linux/EXPERIMENT_winhttp_trace_small_reply.patch"
   "x86_64-linux/EXPERIMENT_ntdll_trace_completion_io.patch"
+  "x86_64-linux/EXPERIMENT_ntdll_parallel_handle_close.patch"
 )
 
 # Every arm64ec-list patch that touches the protocol must be accounted for here, or the two
