@@ -364,6 +364,24 @@ jobs:
           restore-keys: |
             ccache-p11-x86_64-linux-
 
+      # Same tag as the Android builds: the x86-64 processes share the server's region.
+      - name: Check out ntsync-android (userspace ntsync)
+        uses: actions/checkout@v4
+        with:
+          repository: GameNative/ntsync-android
+          ref: v0.2.0
+          path: ntsync-android
+
+      - name: Set up Rust for ntsync-android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Build ntsync-android
+        env:
+          NTSYNC_ANDROID_DIR: ${{ github.workspace }}/ntsync-android
+        run: bash build-scripts/build-step-x86_64-linux.sh --build-ntsync-android
+
       - name: Run autogen.sh
         run: bash autogen.sh
 

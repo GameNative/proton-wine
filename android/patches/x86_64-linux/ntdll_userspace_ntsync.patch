@@ -1,0 +1,262 @@
+ntdll: x86-64 Linux Wine joins the server's userspace ntsync region
+
+When the ARM64EC wineserver runs userspace ntsync (no usable /dev/ntsync), it
+answers init_first_thread with NTSYNC_ANDROID_USED_BY_SERVER and hands out
+object handles of a shared-memory region in place of fds. Until now this
+build stopped with a fatal error in that case, so the whole container had to
+run with PROTON_NO_NTSYNC=1 and every wait, set and reset of every process
+was a server round trip.
+
+This build now has the same client code as the Android builds: the common
+patches dlls_ntdll_makefile_in, dlls_ntdll_unix_sync_c,
+dlls_ntdll_unix_thread_c_ntsync_alert and dlls_ntdll_unix_unix_private_h are
+applied before this one, and their userspace paths, which are guarded by
+__ANDROID__, are enabled here by WINE_NTSYNC_USERSPACE. The process attaches
+to the region with ntsync_init(NULL): $NTSYNC_SHM, else
+$TMPDIR/ntsync_userspace.shm, so a process whose TMPDIR differs from the
+server's must get NTSYNC_SHM naming the server's file. If it cannot attach it
+logs an error and keeps server-side waits. +ntsync traces the attach.
+
+libntsync_android.a is the x86_64-unknown-linux-gnu build of the pinned
+ntsync-android tag, with android/ntsync_android/region_lock_bionic_protocol.patch
+(the region lock must speak bionic's mutex protocol, since the region is
+created by the Android wineserver). The Rust standard library in it needs
+libgcc_s for unwinding.
+
+diff --git a/dlls/ntdll/Makefile.in b/dlls/ntdll/Makefile.in
+index 64de601..8e62b1b 100644
+--- a/dlls/ntdll/Makefile.in
++++ b/dlls/ntdll/Makefile.in
+@@ -4,8 +4,8 @@ UNIXLIB   = ntdll.so
+ IMPORTLIB = ntdll
+ IMPORTS   = $(TOMCRYPT_PE_LIBS) $(MUSL_PE_LIBS)
+ EXTRAINCL = $(TOMCRYPT_PE_CFLAGS)
+-UNIX_CFLAGS  = $(UNWIND_CFLAGS) $(HWLOC_CFLAGS)
+-UNIX_LIBS    = $(IOKIT_LIBS) $(COREFOUNDATION_LIBS) $(CORESERVICES_LIBS) $(RT_LIBS) $(PTHREAD_LIBS) $(UNWIND_LIBS) $(I386_LIBS) $(PROCSTAT_LIBS) $(HWLOC_LIBS) -lntsync_android
++UNIX_CFLAGS  = $(UNWIND_CFLAGS) $(HWLOC_CFLAGS) -DWINE_NTSYNC_USERSPACE
++UNIX_LIBS    = $(IOKIT_LIBS) $(COREFOUNDATION_LIBS) $(CORESERVICES_LIBS) $(RT_LIBS) $(PTHREAD_LIBS) $(UNWIND_LIBS) $(I386_LIBS) $(PROCSTAT_LIBS) $(HWLOC_LIBS) -lntsync_android -lgcc_s
+ 
+ EXTRADLLFLAGS = -nodefaultlibs
+ i386_EXTRADLLFLAGS = -Wl,--image-base,0x7bc00000
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index a5a55ae..3945305 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -83,8 +83,13 @@
+ 
+ #include "fsync.h"
+ 
++#ifdef WINE_NTSYNC_USERSPACE
++#include "../../../android/ntsync_android/ntsync_user.h"
++#endif
++
+ WINE_DEFAULT_DEBUG_CHANNEL(server);
+ WINE_DECLARE_DEBUG_CHANNEL(syscall);
++WINE_DECLARE_DEBUG_CHANNEL(ntsync);
+ WINE_DECLARE_DEBUG_CHANNEL(client);
+ WINE_DECLARE_DEBUG_CHANNEL(ftrace);
+ 
+@@ -1723,9 +1728,21 @@ size_t server_init_process(void)
+                 inproc_device_fd = FSYNC_USED_BY_SERVER;
+                 fsync_init( pid );
+             }
+-            else if (reply->inproc_device == 0x7eadfe01 /* NTSYNC_ANDROID_USED_BY_SERVER */)
+-                fatal_error( "the wineserver uses the Android userspace ntsync, which this process cannot share;\n"
+-                             "start the wineserver with PROTON_NO_NTSYNC=1\n" );
++#ifdef WINE_NTSYNC_USERSPACE
++            /* userspace ntsync: no device fd; attach to the region the server uses
++             * ($NTSYNC_SHM, else $TMPDIR/ntsync_userspace.shm) */
++            else if (reply->inproc_device == NTSYNC_ANDROID_USED_BY_SERVER)
++            {
++                int err = ntsync_init( NULL );
++                if (!err)
++                {
++                    inproc_device_fd = 0;
++                    ntsync_userspace = 1;
++                    TRACE_(ntsync)( "in-process sync: userspace ntsync region attached\n" );
++                }
++                else ERR_(ntsync)( "cannot attach to the userspace ntsync region (%d), using server-side waits\n", err );
++            }
++#endif
+             else if (reply->inproc_device)
+             {
+                 inproc_device_fd = wine_server_receive_fd( &handle );
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index d48ebb7..8eaa476 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -61,7 +61,7 @@
+ # include <sys/event.h>
+ #endif
+ 
+-#ifndef __ANDROID__
++#if !defined(__ANDROID__) && !defined(WINE_NTSYNC_USERSPACE)
+ # include "ntsync_tmp.h"
+ #else
+ /* Kernel /dev/ntsync ioctl ABI + userspace ntsync API: both are compiled
+@@ -85,7 +85,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(sync);
+ 
+ HANDLE keyed_event = 0;
+ int inproc_device_fd = -1;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+ /* 1 when the server reported userspace ntsync (NTSYNC_ANDROID_USED_BY_SERVER);
+  * inproc_device_fd is a dummy 0 then, not a /dev/ntsync fd */
+ int ntsync_userspace = 0;
+@@ -324,7 +324,7 @@ static unsigned int validate_open_object_attributes( const OBJECT_ATTRIBUTES *at
+ 
+ #ifdef NTSYNC_IOC_EVENT_READ
+ 
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+ /* Userspace ntsync (libntsync_android): same semantics as the kernel ioctls,
+  * but objects are uint32 handles in a shared-memory region instead of fds. */
+ 
+@@ -490,11 +490,11 @@ static NTSTATUS userspace_wait_objs( DWORD count, const int *objs, WAIT_TYPE typ
+     if (ret == -ETIMEDOUT) return STATUS_TIMEOUT;
+     return errno_to_status( -ret );
+ }
+-#endif  /* __ANDROID__ */
++#endif  /* __ANDROID__ || WINE_NTSYNC_USERSPACE */
+ 
+ static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_count )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_release_semaphore_obj( obj, count, prev_count );
+ #endif
+     if (ioctl( obj, NTSYNC_IOC_SEM_RELEASE, &count ) < 0)
+@@ -508,7 +508,7 @@ static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_c
+ 
+ static NTSTATUS linux_query_semaphore_obj( int obj, SEMAPHORE_BASIC_INFORMATION *info )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_query_semaphore_obj( obj, info );
+ #endif
+     struct ntsync_sem_args args = {0};
+@@ -520,7 +520,7 @@ static NTSTATUS linux_query_semaphore_obj( int obj, SEMAPHORE_BASIC_INFORMATION
+ 
+ static NTSTATUS linux_set_event_obj( int obj, LONG *prev_state )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_set_event_obj( obj, prev_state );
+ #endif
+     uint32_t prev;
+@@ -531,7 +531,7 @@ static NTSTATUS linux_set_event_obj( int obj, LONG *prev_state )
+ 
+ static NTSTATUS linux_reset_event_obj( int obj, LONG *prev_state )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_reset_event_obj( obj, prev_state );
+ #endif
+     uint32_t prev;
+@@ -542,7 +542,7 @@ static NTSTATUS linux_reset_event_obj( int obj, LONG *prev_state )
+ 
+ static NTSTATUS linux_pulse_event_obj( int obj, LONG *prev_state )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_pulse_event_obj( obj, prev_state );
+ #endif
+     uint32_t prev;
+@@ -553,7 +553,7 @@ static NTSTATUS linux_pulse_event_obj( int obj, LONG *prev_state )
+ 
+ static NTSTATUS linux_query_event_obj( int obj, EVENT_BASIC_INFORMATION *info )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_query_event_obj( obj, info );
+ #endif
+     struct ntsync_event_args args = {0};
+@@ -565,7 +565,7 @@ static NTSTATUS linux_query_event_obj( int obj, EVENT_BASIC_INFORMATION *info )
+ 
+ static NTSTATUS linux_release_mutex_obj( int obj, LONG *prev_count )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_release_mutex_obj( obj, prev_count );
+ #endif
+     struct ntsync_mutex_args args = {.owner = GetCurrentThreadId()};
+@@ -581,7 +581,7 @@ static NTSTATUS linux_release_mutex_obj( int obj, LONG *prev_count )
+ 
+ static NTSTATUS linux_query_mutex_obj( int obj, MUTANT_BASIC_INFORMATION *info )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_query_mutex_obj( obj, info );
+ #endif
+     struct ntsync_mutex_args args = {0};
+@@ -605,7 +605,7 @@ static NTSTATUS linux_query_mutex_obj( int obj, MUTANT_BASIC_INFORMATION *info )
+ static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_TYPE type,
+                                  int alert_fd, const LARGE_INTEGER *timeout )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     if (ntsync_userspace) return userspace_wait_objs( count, objs, type, alert_fd, timeout );
+ #endif
+     struct ntsync_wait_args args = {0};
+@@ -843,7 +843,7 @@ static void release_inproc_sync( struct inproc_sync *sync )
+     LONG ref = InterlockedDecrement( &sync->refcount );
+ 
+     assert( ref >= 0 );
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     /* userspace ntsync objects are owned by the server: drop this process's
+      * holder entry instead of closing an fd */
+     if (!ref)
+@@ -894,7 +894,7 @@ static NTSTATUS get_server_inproc_sync( HANDLE handle, struct inproc_sync *sync
+         {
+             obj_handle_t fd_handle;
+             sync->refcount = 1;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+             /* userspace ntsync object handle is passed in fsync_shm_idx; it
+              * was created by the server, so take a holder entry: the object
+              * stays valid while this process holds it, the way a duplicated
+@@ -1142,7 +1142,7 @@ int get_inproc_alert_fd(void)
+             if (!server_call_unlocked( req ))
+             {
+                 if (do_fsync()) fd = reply->fsync_shm_idx;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+                 /* userspace ntsync alert event: an shm object handle, not an fd,
+                  * so it stays out of the fd cache path in pthread_exit_wrapper()
+                  * but is still cached here and retained, because this process
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+index 7617329..a8f1f0b 100644
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -68,7 +68,7 @@
+ #ifdef __FreeBSD__
+ #include <sys/thr.h>
+ #endif
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+ #include "../../../android/ntsync_android/ntsync_user.h"
+ #endif
+ 
+@@ -1121,7 +1121,7 @@ static void contexts_from_server( CONTEXT *context, struct context_data server_c
+  */
+ static DECLSPEC_NORETURN void pthread_exit_wrapper( int status )
+ {
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+     /* the userspace ntsync alert handle is an shm object handle, not an fd:
+      * drop this process's holder entry instead of closing it */
+     if (ntsync_userspace && ntdll_get_thread_data()->alert_fd >= 0)
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 6fe30b3..dcefb2a 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -203,7 +203,7 @@ extern BOOL terminate_process_running;
+ extern LONG terminate_process_exit_code;
+ extern HANDLE keyed_event;
+ extern int inproc_device_fd;
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) || defined(WINE_NTSYNC_USERSPACE)
+ /* 1 when the server reported userspace ntsync instead of a /dev/ntsync fd */
+ extern int ntsync_userspace;
+ #endif

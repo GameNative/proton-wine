@@ -10,6 +10,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="${BUILD_DIR:-$HOME/build-x86_64-linux}"
 OUTPUT_DIR="${OUTPUT_DIR:-$HOME/compiled-files-x86_64-linux}"
+# libntsync_android.a for this build (--build-ntsync-android), linked into ntdll.so.
+NTSYNC_LIB_DIR="${NTSYNC_LIB_DIR:-$HOME/ntsync-x86_64-linux}"
 LLVM_MINGW_TOOLCHAIN="${LLVM_MINGW_TOOLCHAIN:-$HOME/toolchains/llvm-mingw-20250920-ucrt-ubuntu-22.04-x86_64/bin}"
 # EXPERIMENT: Windows side by MinGW GCC; LLVM tools stay off the PATH
 
@@ -54,6 +56,13 @@ PATCHES=(
   "x86_64-linux/ntdll_process_routing_nt_path.patch"
   "x86_64-linux/ntdll_int2e_syscall.patch"
   "x86_64-linux/ntdll_process_routing_child_env.patch"
+  # in-process sync: the userspace ntsync client of the Android builds, then this build's attach
+  "common/dlls_ntdll_makefile_in.patch"
+  "common/dlls_ntdll_unix_sync_c.patch"
+  "common/dlls_ntdll_unix_thread_c_ntsync_alert.patch"
+  "common/dlls_ntdll_unix_unix_private_h.patch"
+  "x86_64-linux/ntdll_userspace_ntsync.patch"
+  "x86_64-linux/ntdll_dup_handle_in_source_process.patch"
   "x86_64-linux/EXPERIMENT_ntdll_x64_user_shared_data.patch"
   "x86_64-linux/EXPERIMENT_ntdll_sleep_scale.patch"
   "x86_64-linux/EXPERIMENT_ntdll_trace_callback_exceptions.patch"
@@ -82,7 +91,19 @@ check_protocol_patches() {
 
 for arg in "$@"; do
   case "$arg" in
+  --build-ntsync-android)
+    # The pinned ntsync-android checkout, built for glibc. The region is created by the
+    # Android wineserver, so the region lock has to speak bionic's mutex protocol.
+    NTSYNC_DIR="${NTSYNC_ANDROID_DIR:-$PROJECT_ROOT/../ntsync-android}"
+    [ -d "$NTSYNC_DIR" ] || { echo "error: ntsync-android not found at $NTSYNC_DIR" >&2; exit 1; }
+    git -C "$NTSYNC_DIR" apply "$PROJECT_ROOT/android/ntsync_android/region_lock_bionic_protocol.patch"
+    cargo build --release --lib --target x86_64-unknown-linux-gnu --manifest-path "$NTSYNC_DIR/Cargo.toml"
+    mkdir -p "$NTSYNC_LIB_DIR"
+    cp "$NTSYNC_DIR/target/x86_64-unknown-linux-gnu/release/libntsync_android.a" "$NTSYNC_LIB_DIR/"
+    ;;
   --configure)
+    [ -f "$NTSYNC_LIB_DIR/libntsync_android.a" ] || { echo "error: run --build-ntsync-android first" >&2; exit 1; }
+    export LDFLAGS="${LDFLAGS:+$LDFLAGS }-L$NTSYNC_LIB_DIR"
     cd "$PROJECT_ROOT"
     check_protocol_patches
     echo "Applying patches..."

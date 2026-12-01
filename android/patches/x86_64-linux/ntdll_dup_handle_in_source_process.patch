@@ -1,0 +1,60 @@
+ntdll: run a duplication in the source process when the server asks for it
+
+With in-process sync, server_handle_c_semaphore_recycle.patch makes the
+server answer dup_handle of another process's semaphore with
+STATUS_MORE_PROCESSING_REQUIRED, because that process's ntdll may recycle the
+handle; the requester then runs the duplication in the source process as
+APC_DUP_HANDLE, where its ntdll stops recycling it. The x86-64 Linux Wine
+does not recycle semaphores itself, but it duplicates handles out of ARM64EC
+processes, so it needs the requester side of that exchange.
+
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index 3945305..e6b49c2 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1897,6 +1897,31 @@ NTSTATUS WINAPI NtAllocateReserveObject( HANDLE *handle, const OBJECT_ATTRIBUTES
+ }
+ 
+ 
++/* run a duplication out of another process in that process, as APC_DUP_HANDLE */
++static NTSTATUS dup_handle_in_source_process( HANDLE source_process, HANDLE source, HANDLE dest_process,
++                                              HANDLE *dest, ACCESS_MASK access, ULONG attributes, ULONG options )
++{
++    union apc_call call;
++    union apc_result result;
++    unsigned int ret;
++
++    memset( &call, 0, sizeof(call) );
++
++    call.dup_handle.type        = APC_DUP_HANDLE;
++    call.dup_handle.src_handle  = wine_server_obj_handle( source );
++    call.dup_handle.dst_process = wine_server_obj_handle( dest_process );
++    call.dup_handle.access      = access;
++    call.dup_handle.attributes  = attributes;
++    call.dup_handle.options     = options;
++    ret = server_queue_process_apc( source_process, &call, &result );
++    if (ret != STATUS_SUCCESS) return ret;
++
++    if (!result.dup_handle.status && dest)
++        *dest = wine_server_ptr_handle( result.dup_handle.handle );
++    return result.dup_handle.status;
++}
++
++
+ /******************************************************************************
+  *           NtDuplicateObject
+  */
+@@ -1963,6 +1988,13 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+     server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
+ 
+     if (fd != -1) close( fd );
++
++    /* With in-process sync the server has another process duplicate its own
++     * semaphores (its ntdll may recycle them once they are closed), and answers
++     * STATUS_MORE_PROCESSING_REQUIRED here: run the duplication in that process. */
++    if (ret == STATUS_MORE_PROCESSING_REQUIRED)
++        ret = dup_handle_in_source_process( source_process, source, dest_process, dest,
++                                            access, attributes, options );
+     return ret;
+ }
+ 

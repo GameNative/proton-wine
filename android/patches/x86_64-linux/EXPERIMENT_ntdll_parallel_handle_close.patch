@@ -1,8 +1,8 @@
 diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
-index a5a55ae..e0c5a7c 100644
+index e6b49c2..0846152 100644
 --- a/dlls/ntdll/unix/server.c
 +++ b/dlls/ntdll/unix/server.c
-@@ -109,6 +109,14 @@ static int fd_socket = -1;  /* socket to exchange file descriptors with the serv
+@@ -114,6 +114,14 @@ static int fd_socket = -1;  /* socket to exchange file descriptors with the serv
  static int initial_cwd = -1;
  static pid_t server_pid;
  pthread_mutex_t fd_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -17,7 +17,7 @@ index a5a55ae..e0c5a7c 100644
  
  /* atomically exchange a 64-bit value */
  static inline LONG64 interlocked_xchg64( LONG64 *dest, LONG64 val )
-@@ -339,6 +347,7 @@ void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
+@@ -344,6 +352,7 @@ void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
  {
      pthread_sigmask( SIG_BLOCK, &server_block_set, sigset );
      mutex_lock( mutex );
@@ -25,7 +25,7 @@ index a5a55ae..e0c5a7c 100644
  }
  
  
-@@ -347,11 +356,26 @@ void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
+@@ -352,11 +361,26 @@ void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigse
   */
  void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset )
  {
@@ -52,7 +52,7 @@ index a5a55ae..e0c5a7c 100644
  /***********************************************************************
   *              wait_select_reply
   *
-@@ -1913,14 +1937,13 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+@@ -1955,14 +1979,13 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
          return result.dup_handle.status;
      }
  
@@ -72,7 +72,7 @@ index a5a55ae..e0c5a7c 100644
          fd = remove_fd_from_cache( source );
          close_inproc_sync( source );
      }
-@@ -1943,7 +1966,7 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+@@ -1985,7 +2008,7 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
      /* a duplicated socket loses the receive fast path on its next receive */
      sock_recv_fastpath_forget( source );
  
@@ -80,8 +80,8 @@ index a5a55ae..e0c5a7c 100644
 +    if (options & DUPLICATE_CLOSE_SOURCE) leave_handle_close_section( &sigset );
  
      if (fd != -1) close( fd );
-     return ret;
-@@ -1992,9 +2015,9 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
+ 
+@@ -2041,9 +2064,9 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
      if (HandleToLong( handle ) >= ~5 && HandleToLong( handle ) <= ~0)
          return STATUS_SUCCESS;
  
@@ -94,7 +94,7 @@ index a5a55ae..e0c5a7c 100644
  
      /* always remove the cached fd; if the server request fails we'll just
       * retrieve it again */
-@@ -2009,7 +2032,7 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
+@@ -2058,7 +2081,7 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
      SERVER_END_REQ;
      sock_recv_fastpath_forget( handle );
  
@@ -104,10 +104,10 @@ index a5a55ae..e0c5a7c 100644
      if (fd != -1) close( fd );
  
 diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
-index 7bfacbe..685d613 100644
+index 602af26..fa981c3 100644
 --- a/dlls/ntdll/unix/sync.c
 +++ b/dlls/ntdll/unix/sync.c
-@@ -764,9 +764,10 @@ extern NTSTATUS check_signal_access( struct inproc_sync *sync )
+@@ -998,9 +998,10 @@ extern NTSTATUS check_signal_access( struct inproc_sync *sync )
      return STATUS_OBJECT_TYPE_MISMATCH;
  }
  
@@ -119,7 +119,7 @@ index 7bfacbe..685d613 100644
      struct inproc_sync *cache;
  
      if (do_fsync())
-@@ -775,6 +776,8 @@ void close_inproc_sync( HANDLE handle )
+@@ -1009,6 +1010,8 @@ void close_inproc_sync( HANDLE handle )
          return;
      }
      if (inproc_device_fd < 0) return;
@@ -128,7 +128,7 @@ index 7bfacbe..685d613 100644
      if ((cache = get_cached_inproc_sync( handle )))
      {
          cache->closed = 1;
-@@ -782,6 +785,7 @@ void close_inproc_sync( HANDLE handle )
+@@ -1016,6 +1019,7 @@ void close_inproc_sync( HANDLE handle )
          release_inproc_sync( cache );
          release_inproc_sync( cache );
      }
