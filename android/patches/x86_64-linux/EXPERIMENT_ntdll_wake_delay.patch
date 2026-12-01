@@ -1,0 +1,142 @@
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index 791106c..9ca7e98 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -140,12 +140,17 @@ static void stub_syscall( const char *name )
+ #define SYSCALL_STUB(name) static void name(void) { stub_syscall( #name ); }
+ ALL_SYSCALL_STUBS
+ 
++/* EXPERIMENT, not for merging: the two wait syscalls go through the optional wake delay */
++#define NtWaitForSingleObject wake_delay_NtWaitForSingleObject
++#define NtWaitForMultipleObjects wake_delay_NtWaitForMultipleObjects
+ static void * const syscalls[] =
+ {
+ #define SYSCALL_ENTRY(id,name,args) name,
+     ALL_SYSCALLS
+ #undef SYSCALL_ENTRY
+ };
++#undef NtWaitForSingleObject
++#undef NtWaitForMultipleObjects
+ 
+ static BYTE syscall_args[ARRAY_SIZE(syscalls)] =
+ {
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index e0c5a7c..dd513d3 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -746,6 +746,9 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
+ }
+ 
+ 
++/* EXPERIMENT, not for merging: set when the last select of this thread waited for a wake-up */
++__thread int wake_delay_blocked;
++
+ /***********************************************************************
+  *              server_select
+  */
+@@ -758,7 +761,7 @@ unsigned int server_select( const union select_op *select_op, data_size_t size,
+     BOOL suspend_context = !!context;
+     union apc_result result;
+     sigset_t old_set;
+-    int signaled;
++    int signaled, blocked = 0;
+     data_size_t reply_size;
+     struct
+     {
+@@ -807,12 +810,14 @@ unsigned int server_select( const union select_op *select_op, data_size_t size,
+         pthread_sigmask( SIG_SETMASK, &old_set, NULL );
+         if (signaled) break;
+ 
++        blocked = 1;
+         FTRACE_BLOCK_START("select_reply")
+         ret = wait_select_reply( &cookie );
+         FTRACE_BLOCK_END()
+     }
+     while (ret == STATUS_USER_APC || ret == STATUS_KERNEL_APC);
+ 
++    wake_delay_blocked = blocked;
+     if (ret == STATUS_USER_APC) *user_apc = reply_data.call.user;
+     if (reply_size > sizeof(reply_data.call))
+     {
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 685d613..59a1d13 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2453,6 +2453,61 @@ NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const L
+     return ret;
+ }
+ 
++/* EXPERIMENT, not for merging: delay a thread that a server-side wait woke up because an object
++ * became signaled, by WINE_EXPERIMENT_WAKE_DELAY_US (0..5000) microseconds. Syscall entry only. */
++static int wake_delay_us = -1;
++
++static int get_wake_delay(void)
++{
++    int us = wake_delay_us;
++
++    if (us < 0)
++    {
++        const char *env = getenv( "WINE_EXPERIMENT_WAKE_DELAY_US" );
++        us = env ? atoi( env ) : 0;
++        if (us < 0) us = 0;
++        if (us > 5000) us = 5000;
++        if (InterlockedCompareExchange( (LONG *)&wake_delay_us, us, -1 ) == -1 && us)
++            ERR( "wake delay experiment: %d us\n", us );
++    }
++    return us;
++}
++
++static void apply_wake_delay( NTSTATUS ret, int us )
++{
++    struct timespec ts;
++
++    if (!wake_delay_blocked || (ULONG)ret >= MAXIMUM_WAIT_OBJECTS) return;
++    ts.tv_sec = 0;
++    ts.tv_nsec = us * 1000L;
++    nanosleep( &ts, NULL );
++}
++
++NTSTATUS WINAPI wake_delay_NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
++{
++    int us = get_wake_delay();
++    NTSTATUS ret;
++
++    if (!us) return NtWaitForSingleObject( handle, alertable, timeout );
++    wake_delay_blocked = 0;
++    ret = NtWaitForSingleObject( handle, alertable, timeout );
++    apply_wake_delay( ret, us );
++    return ret;
++}
++
++NTSTATUS WINAPI wake_delay_NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WAIT_TYPE type,
++                                                     BOOLEAN alertable, const LARGE_INTEGER *timeout )
++{
++    int us = get_wake_delay();
++    NTSTATUS ret;
++
++    if (!us) return NtWaitForMultipleObjects( count, handles, type, alertable, timeout );
++    wake_delay_blocked = 0;
++    ret = NtWaitForMultipleObjects( count, handles, type, alertable, timeout );
++    apply_wake_delay( ret, us );
++    return ret;
++}
++
+ NTSTATUS WINAPI NtSignalAndWaitForSingleObject( HANDLE signal, HANDLE wait,
+                                                 BOOLEAN alertable, const LARGE_INTEGER *timeout )
+ {
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 6b2f94e..df536b7 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -249,6 +249,11 @@ extern unsigned int server_select( const union select_op *select_op, data_size_t
+                                    timeout_t abs_timeout, struct context_data *context, struct user_apc *user_apc );
+ extern unsigned int server_wait( const union select_op *select_op, data_size_t size, UINT flags,
+                                  const LARGE_INTEGER *timeout );
++extern __thread int wake_delay_blocked;
++extern NTSTATUS WINAPI wake_delay_NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable,
++                                                         const LARGE_INTEGER *timeout );
++extern NTSTATUS WINAPI wake_delay_NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WAIT_TYPE type,
++                                                            BOOLEAN alertable, const LARGE_INTEGER *timeout );
+ extern int get_inproc_alert_fd(void);
+ extern unsigned int server_wait_for_object( HANDLE handle, BOOL alertable, const LARGE_INTEGER *timeout );
+ extern unsigned int server_queue_process_apc( HANDLE process, const union apc_call *call,
