@@ -1,0 +1,158 @@
+Region lock in bionic's format for builds outside Android
+
+Applied by build-scripts/build-step-x86_64-linux.sh to the pinned
+GameNative/ntsync-android checkout before it is built for
+x86_64-unknown-linux-gnu. The region is created by the Android wineserver,
+whose pthread_mutex_init writes bionic's process-shared mutex into the
+header; glibc reads those bytes as a different (held) mutex. Outside Android
+the library now locks the same bytes with bionic's protocol (16-bit state
+word, futex on the shared word), so glibc and bionic processes serialize on
+one lock. The layout and its version are unchanged. Android builds are
+unchanged.
+
+diff --git a/src/core.rs b/src/core.rs
+index 3652f11..502af2a 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -244,10 +244,83 @@ const PTHREAD_PROCESS_SHARED: i32 = 1;
+ const PTHREAD_MUTEX_ROBUST: i32 = 1;
+ 
+ #[cfg(not(target_os = "android"))]
+-use libc::{
+-    pthread_mutex_consistent, pthread_mutexattr_setrobust, PTHREAD_MUTEX_ROBUST,
+-    PTHREAD_PROCESS_SHARED,
+-};
++use libc::pthread_mutex_consistent;
++
++/// The region lock outside Android. The region is shared by processes built
++/// against different C libraries (an Android wineserver and its clients, and
++/// glibc processes running under an emulator in the same container), and the
++/// pthread_mutex_t in the header is whatever the creating libc wrote there.
++/// Bionic's process-shared normal mutex is the format every Android build
++/// already uses, so glibc builds lock the same 40 bytes with bionic's
++/// protocol instead of glibc's own mutex:
++/// - a 16-bit state word at offset 0, followed by 16 zero bits, so the
++///   32-bit futex word reads the same value;
++/// - bit 13 = process-shared, bits 14-15 = type (0 = normal), bits 0-1 =
++///   0 unlocked, 1 locked, 2 locked with waiters;
++/// - lock: CAS unlocked -> locked, else exchange in "locked with waiters"
++///   and FUTEX_WAIT on that value until the exchange returns unlocked;
++/// - unlock: exchange in unlocked, FUTEX_WAKE one waiter if there were
++///   waiters.
++/// A holder that dies keeps the lock, as with bionic (no robust mutexes).
++#[cfg(not(target_os = "android"))]
++mod region_lock {
++    use std::sync::atomic::{AtomicU16, Ordering};
++    use std::time::{Duration, Instant};
++
++    const SHARED: u16 = 1 << 13;
++    const UNLOCKED: u16 = SHARED;
++    const LOCKED: u16 = SHARED | 1;
++    const CONTENDED: u16 = SHARED | 2;
++
++    unsafe fn state<'a>(lock: *mut libc::pthread_mutex_t) -> &'a AtomicU16 {
++        &*(lock as *const AtomicU16)
++    }
++
++    pub unsafe fn init(lock: *mut libc::pthread_mutex_t) {
++        std::ptr::write_bytes(lock as *mut u8, 0, std::mem::size_of::<libc::pthread_mutex_t>());
++        state(lock).store(UNLOCKED, Ordering::Release);
++    }
++
++    /// Returns 0, or ETIMEDOUT once `timeout` passed without the lock.
++    pub unsafe fn lock(lock: *mut libc::pthread_mutex_t, timeout: Option<Duration>) -> i32 {
++        let s = state(lock);
++        if s.compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed).is_ok() {
++            return 0;
++        }
++        let deadline = timeout.map(|t| Instant::now() + t);
++        while s.swap(CONTENDED, Ordering::Acquire) != UNLOCKED {
++            let mut ts = std::mem::zeroed::<libc::timespec>();
++            let ts_ptr = match deadline {
++                Some(d) => {
++                    let left = d.saturating_duration_since(Instant::now());
++                    if left.is_zero() {
++                        return libc::ETIMEDOUT;
++                    }
++                    ts.tv_sec = left.as_secs() as _;
++                    ts.tv_nsec = left.subsec_nanos() as _;
++                    &ts as *const libc::timespec
++                }
++                None => std::ptr::null(),
++            };
++            libc::syscall(
++                libc::SYS_futex,
++                lock as *const u32,
++                libc::FUTEX_WAIT,
++                CONTENDED as u32,
++                ts_ptr,
++                0,
++                0,
++            );
++        }
++        0
++    }
++
++    pub unsafe fn unlock(lock: *mut libc::pthread_mutex_t) {
++        if state(lock).swap(UNLOCKED, Ordering::Release) == CONTENDED {
++            libc::syscall(libc::SYS_futex, lock as *const u32, libc::FUTEX_WAKE, 1, 0, 0, 0);
++        }
++    }
++}
+ 
+ fn errno() -> i32 {
+     #[cfg(target_os = "android")]
+@@ -374,6 +447,7 @@ impl Region {
+         let mut tries = 0u32;
+         loop {
+             tries += 1;
++            #[cfg(target_os = "android")]
+             let ret = if debug {
+                 // Poll with a timeout so a stuck holder can be logged.
+                 let mut ts = unsafe { std::mem::zeroed::<libc::timespec>() };
+@@ -383,6 +457,10 @@ impl Region {
+             } else {
+                 unsafe { libc::pthread_mutex_lock(lock) }
+             };
++            #[cfg(not(target_os = "android"))]
++            let ret = unsafe {
++                region_lock::lock(lock, if debug { Some(Duration::from_secs(5)) } else { None })
++            };
+             if ret == 0 || ret == libc::EOWNERDEAD {
+                 stat_bump(4); // lock_acq
+                 if tries > 1 {
+@@ -440,7 +518,10 @@ impl Drop for RegionGuard<'_> {
+             (*h).lock_owner_pid = 0;
+             (*h).lock_owner_tid = 0;
+             let lock = &(*h).lock as *const libc::pthread_mutex_t as *mut _;
++            #[cfg(target_os = "android")]
+             libc::pthread_mutex_unlock(lock);
++            #[cfg(not(target_os = "android"))]
++            region_lock::unlock(lock);
+             if let Some(old_mask) = &self.old_mask {
+                 libc::pthread_sigmask(libc::SIG_SETMASK, old_mask, std::ptr::null_mut());
+             }
+@@ -699,12 +780,17 @@ unsafe fn try_open_and_map(c_path: &CString) -> Result<Region, i32> {
+         // slot SLOT_FREE/generation 0 and every node seq 0/registered 0,
+         // which is exactly the state the recycling paths reset to.
+         let header = &mut *(base as *mut Header);
+-        let mut attr: libc::pthread_mutexattr_t = std::mem::zeroed();
+-        libc::pthread_mutexattr_init(&mut attr);
+-        libc::pthread_mutexattr_setpshared(&mut attr, PTHREAD_PROCESS_SHARED);
+-        pthread_mutexattr_setrobust(&mut attr, PTHREAD_MUTEX_ROBUST);
+-        libc::pthread_mutex_init(&mut header.lock, &attr);
+-        libc::pthread_mutexattr_destroy(&mut attr);
++        #[cfg(target_os = "android")]
++        {
++            let mut attr: libc::pthread_mutexattr_t = std::mem::zeroed();
++            libc::pthread_mutexattr_init(&mut attr);
++            libc::pthread_mutexattr_setpshared(&mut attr, PTHREAD_PROCESS_SHARED);
++            pthread_mutexattr_setrobust(&mut attr, PTHREAD_MUTEX_ROBUST);
++            libc::pthread_mutex_init(&mut header.lock, &attr);
++            libc::pthread_mutexattr_destroy(&mut attr);
++        }
++        #[cfg(not(target_os = "android"))]
++        region_lock::init(&mut header.lock);
+         header.magic = MAGIC;
+         header.version = VERSION;
+         header.capacity = SLOT_COUNT;
