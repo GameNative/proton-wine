@@ -1,0 +1,60 @@
+diff --git a/src/core.rs b/src/core.rs
+index 3652f11..83f33b6 100644
+--- a/src/core.rs
++++ b/src/core.rs
+@@ -352,6 +352,8 @@ impl Region {
+     fn lock_guard(&self) -> Result<RegionGuard<'_>, i32> {
+         let lock = &self.header().lock as *const libc::pthread_mutex_t as *mut _;
+         let debug = debug_enabled();
++        // EXPERIMENT: taken before the lock, so the first use never runs inside it
++        let tid = cached_tid();
+         let mut waited = std::time::Duration::ZERO;
+         // Wine suspends threads with SIGUSR1; if it lands while we hold the
+         // shared region mutex the holder stays parked and every process
+@@ -394,11 +396,12 @@ impl Region {
+                     // single-pass mutation.
+                     unsafe { pthread_mutex_consistent(lock) };
+                 }
+-                if debug {
++                // EXPERIMENT: always record the holder, so a wedged lock names it in a dump
++                {
+                     let h = self.header() as *const Header as *mut Header;
+                     unsafe {
+                         (*h).lock_owner_pid = std::process::id();
+-                        (*h).lock_owner_tid = current_tid();
++                        (*h).lock_owner_tid = tid;
+                     }
+                 }
+                 return Ok(RegionGuard { region: self, old_mask });
+@@ -607,6 +610,19 @@ fn current_tid() -> u32 {
+     unsafe { libc::syscall(libc::SYS_gettid) as u32 }
+ }
+ 
++/// EXPERIMENT: the calling thread's tid, one gettid per thread.
++fn cached_tid() -> u32 {
++    thread_local! {
++        static TID: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++    }
++    TID.with(|t| {
++        if t.get() == 0 {
++            t.set(current_tid());
++        }
++        t.get()
++    })
++}
++
+ fn open_and_map(path: &str) -> Result<Region, i32> {
+     // Distinct library layouts never share a region file: the version suffix
+     // keeps stale files from older builds out of the way. A leftover file
+@@ -1773,6 +1789,11 @@ fn wait(handles: &[u32], owner: u32, timeout: Option<Duration>, all: bool, alert
+             }
+         }
+         stat_bump(3); // futex_sleeps
++        // EXPERIMENT: name the sleeper in its head node (tid << 32 | sampled seq); wake_ts is
++        // only used with NTSYNC_DEBUG, which these builds never set
++        if !debug {
++            unsafe { (*r.node_ptr(head)).wake_ts.store(((cached_tid() as u64) << 32) | seq as u64, Ordering::Relaxed) };
++        }
+         let ret = futex_wait(unsafe { &(*r.node_ptr(head)).seq }, seq, slice);
+         if ret == 0 && debug {
+             // Woken by a signaler: measure signal-to-running latency.

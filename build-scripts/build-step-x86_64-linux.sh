@@ -86,6 +86,8 @@ for arg in "$@"; do
     NTSYNC_DIR="${NTSYNC_ANDROID_DIR:-$PROJECT_ROOT/../ntsync-android}"
     [ -d "$NTSYNC_DIR" ] || { echo "error: ntsync-android not found at $NTSYNC_DIR" >&2; exit 1; }
     git -C "$NTSYNC_DIR" apply "$PROJECT_ROOT/android/ntsync_android/region_lock_bionic_protocol.patch"
+    # EXPERIMENT: record the region lock holder (diagnostics only)
+    git -C "$NTSYNC_DIR" apply "$PROJECT_ROOT/android/ntsync_android/EXPERIMENT_region_lock_owner.patch"
     cargo build --release --lib --target x86_64-unknown-linux-gnu --manifest-path "$NTSYNC_DIR/Cargo.toml"
     mkdir -p "$NTSYNC_LIB_DIR"
     cp "$NTSYNC_DIR/target/x86_64-unknown-linux-gnu/release/libntsync_android.a" "$NTSYNC_LIB_DIR/"

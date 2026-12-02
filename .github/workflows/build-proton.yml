@@ -5,7 +5,7 @@ name: Build Proton Wine (SDK 28, 16KB pages)
 
 on:
   push:
-    branches: [ proton_11.0-3 ]
+    branches: [ proton_11.0-3, x64-wine-userspace-ntsync ]
   pull_request:
     branches: [ proton_11.0-3 ]
   workflow_dispatch:

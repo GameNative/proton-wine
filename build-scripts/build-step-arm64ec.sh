@@ -97,6 +97,8 @@ do
 
     if [ -d "$NTSYNC_DIR" ]; then
         echo "Building ntsync-android library..."
+        # EXPERIMENT: record the region lock holder in every build (diagnostics only)
+        git -C "$NTSYNC_DIR" apply "$PROJECT_ROOT/android/ntsync_android/EXPERIMENT_region_lock_owner.patch" || exit 1
         "$NTSYNC_DIR/build-scripts/build-android.sh" --build
         if [ $? -eq 0 ]; then
             echo "ntsync-android built successfully"
