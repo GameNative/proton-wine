@@ -10,6 +10,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 BUILD_DIR="${BUILD_DIR:-$HOME/build-x86_64-linux}"
 OUTPUT_DIR="${OUTPUT_DIR:-$HOME/compiled-files-x86_64-linux}"
+# libntsync_android.a for this build (--build-ntsync-android), linked into ntdll.so.
+NTSYNC_LIB_DIR="${NTSYNC_LIB_DIR:-$HOME/ntsync-x86_64-linux}"
 
 if command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-$HOME/.ccache}"
@@ -50,6 +52,13 @@ PATCHES=(
   "x86_64-linux/ntdll_reserve_unreserved_low.patch"
   "x86_64-linux/ntdll_native_area_windows_views.patch"
   "x86_64-linux/ntdll_process_routing_nt_path.patch"
+  # in-process sync: the userspace ntsync client of the Android builds, then this build's attach
+  "common/dlls_ntdll_makefile_in.patch"
+  "common/dlls_ntdll_unix_sync_c.patch"
+  "common/dlls_ntdll_unix_thread_c_ntsync_alert.patch"
+  "common/dlls_ntdll_unix_unix_private_h.patch"
+  "x86_64-linux/ntdll_userspace_ntsync.patch"
+  "x86_64-linux/ntdll_dup_handle_in_source_process.patch"
 )
 
 # Every arm64ec-list patch that touches the protocol must be accounted for here, or the two
@@ -71,7 +80,19 @@ check_protocol_patches() {
 
 for arg in "$@"; do
   case "$arg" in
+  --build-ntsync-android)
+    # The pinned ntsync-android checkout, built for glibc. The region is created by the
+    # Android wineserver, so the region lock has to speak bionic's mutex protocol.
+    NTSYNC_DIR="${NTSYNC_ANDROID_DIR:-$PROJECT_ROOT/../ntsync-android}"
+    [ -d "$NTSYNC_DIR" ] || { echo "error: ntsync-android not found at $NTSYNC_DIR" >&2; exit 1; }
+    git -C "$NTSYNC_DIR" apply "$PROJECT_ROOT/android/ntsync_android/region_lock_bionic_protocol.patch"
+    cargo build --release --lib --target x86_64-unknown-linux-gnu --manifest-path "$NTSYNC_DIR/Cargo.toml"
+    mkdir -p "$NTSYNC_LIB_DIR"
+    cp "$NTSYNC_DIR/target/x86_64-unknown-linux-gnu/release/libntsync_android.a" "$NTSYNC_LIB_DIR/"
+    ;;
   --configure)
+    [ -f "$NTSYNC_LIB_DIR/libntsync_android.a" ] || { echo "error: run --build-ntsync-android first" >&2; exit 1; }
+    export LDFLAGS="${LDFLAGS:+$LDFLAGS }-L$NTSYNC_LIB_DIR"
     cd "$PROJECT_ROOT"
     check_protocol_patches
     echo "Applying patches..."
