@@ -1007,7 +1007,8 @@ static VkResult convert_instance_create_info( struct mempool *pool, VkInstanceCr
 
     /* VK_KHR_win32_keyed_mutex only requires external memory extensions, but we will use
      * external semaphore fds to implement it, so we enable the instance extensions too */
-    instance->obj.extensions.has_VK_KHR_external_semaphore_capabilities = 1;
+    if (vulkan_funcs.host_extensions.has_VK_KHR_external_semaphore_capabilities)
+        instance->obj.extensions.has_VK_KHR_external_semaphore_capabilities = 1;
 
     if (!(extensions = mem_alloc( pool, sizeof(instance->obj.extensions) * 8 * sizeof(*extensions) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
 #define USE_VK_EXT(x) if (instance->obj.extensions.has_ ## x) extensions[count++] = #x;
