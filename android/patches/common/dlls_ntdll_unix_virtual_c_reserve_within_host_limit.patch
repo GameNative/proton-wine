@@ -1,0 +1,98 @@
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5487,6 +5487,35 @@
+ 
+ 
+ /***********************************************************************
++ *           get_fixed_reserve_fit
++ *
++ * Largest part of a fixed reservation, counted from its base, that the host can map.
++ * virtual_mutex must be held by caller.
++ */
++static SIZE_T get_fixed_reserve_fit( void *base, SIZE_T size )
++{
++    SIZE_T granularity = granularity_mask + 1;
++    SIZE_T low = 0, high;
++
++    if (is_beyond_limit( base, granularity, host_addr_space_limit )) return 0;
++    high = min( size, (SIZE_T)((char *)host_addr_space_limit - (char *)base) ) / granularity;
++
++    while (low < high)
++    {
++        SIZE_T mid = low + (high - low + 1) / 2;
++        void *ptr = MAP_FAILED;
++
++        if (!find_view_range( base, mid * granularity ))
++            ptr = anon_mmap_tryfixed( base, mid * granularity, PROT_NONE, MAP_NORESERVE );
++        if (ptr != MAP_FAILED) munmap( ptr, mid * granularity );
++        if (ptr == base) low = mid;
++        else high = mid - 1;
++    }
++    return low * granularity;
++}
++
++
++/***********************************************************************
+  *             allocate_virtual_memory
+  *
+  * NtAllocateVirtualMemory[Ex] implementation.
+@@ -5501,6 +5530,8 @@
+     struct file_view *view;
+     sigset_t sigset;
+     SIZE_T size = *size_ptr;
++    void *reserve_base = NULL;
++    SIZE_T reserve_size = 0;
+     NTSTATUS status = STATUS_SUCCESS;
+ 
+     /* Round parameters to a page boundary */
+@@ -5532,6 +5563,18 @@
+         size = ROUND_SIZE( 0, size, page_mask );
+     }
+ 
++    /* A reservation that starts inside the host address space and ends past it (39-bit kernels)
++     * would have succeeded on Windows. If it cannot be placed elsewhere either, the part of it
++     * that the host can map is reserved at its base, see below. */
++    if (base && !is_dos_memory && (type & MEM_RESERVE) &&
++        !(type & (MEM_COMMIT | MEM_REPLACE_PLACEHOLDER | MEM_RESERVE_PLACEHOLDER)) &&
++        !is_beyond_limit( base, granularity_mask + 1, host_addr_space_limit ) &&
++        is_beyond_limit( base, size, host_addr_space_limit ))
++    {
++        reserve_base = base;
++        reserve_size = size;
++    }
++
+     /* A fixed address that Windows would accept but the host cannot map (39-bit kernels) would
+      * have succeeded on Windows, so hand out a block elsewhere rather than fail the request. */
+     if (base && !is_dos_memory && (type & MEM_RESERVE) && !(type & MEM_REPLACE_PLACEHOLDER) &&
+@@ -5572,6 +5615,22 @@
+             else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
+             else status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
+                                     align ? align - 1 : granularity_mask );
++
++            if (status && reserve_base)
++            {
++                SIZE_T fit = get_fixed_reserve_fit( reserve_base, reserve_size );
++
++                if (fit && !(status = map_view( &view, reserve_base, fit, type, vprot, limit_low,
++                                                limit_high, granularity_mask )))
++                {
++                    WARN( "reserved %p-%p of fixed reservation %p-%p beyond host limit %p\n",
++                          reserve_base, (char *)reserve_base + fit, reserve_base,
++                          (char *)reserve_base + reserve_size, host_addr_space_limit );
++                    size = fit;
++                }
++                else reserve_base = NULL;
++            }
++            else reserve_base = NULL;
+ 
+             if (status == STATUS_SUCCESS)
+             {
+@@ -5620,7 +5679,7 @@
+     if (status == STATUS_SUCCESS)
+     {
+         *ret = base;
+-        *size_ptr = size;
++        *size_ptr = reserve_base ? reserve_size : size;
+     }
+     else if (status == STATUS_NO_MEMORY)
+         ERR( "out of memory for allocation, base %p size %08lx\n", base, size );
