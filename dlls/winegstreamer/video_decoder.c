@@ -1738,6 +1738,8 @@ HRESULT h264_decoder_create(REFIID riid, void **out)
         .guidFormat = MFVideoFormat_H264,
     };
     struct video_decoder *decoder;
+    WCHAR module[MAX_PATH];
+    DWORD length;
     HRESULT hr;
 
     TRACE("riid %s, out %p.\n", debugstr_guid(riid), out);
@@ -1751,6 +1753,15 @@ HRESULT h264_decoder_create(REFIID riid, void **out)
     if (FAILED(hr = video_decoder_create_with_types(h264_decoder_input_types, ARRAY_SIZE(h264_decoder_input_types),
             video_decoder_output_types, ARRAY_SIZE(video_decoder_output_types), NULL, &decoder)))
         return hr;
+
+    /* Electra cannot share keyed NV12 frames on devices without KMT semaphore export. */
+    length = GetModuleFileNameW(NULL, module, ARRAY_SIZE(module));
+    if (length && length < ARRAY_SIZE(module))
+    {
+        const WCHAR *name = wcsrchr(module, L'\\');
+        if (!wcsicmp(name ? name + 1 : module, L"PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe"))
+            IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, FALSE);
+    }
 
     if (FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &CODECAPI_AVDecVideoAcceleration_H264, TRUE)))
     {
