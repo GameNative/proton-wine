@@ -280,6 +280,7 @@ do
 
       # bionic bug-fixes
       "common/dlls_ntdll_unix_env_c.patch"
+      "common/dlls_ntdll_unix_env_c_android_language.patch"
       "common/dlls_shell32_shlfileop_c.patch"
 
       # rsaenh

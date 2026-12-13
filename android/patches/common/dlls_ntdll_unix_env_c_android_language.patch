@@ -1,0 +1,17 @@
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+index e2e5912cf5c..c70cb647f6c 100644
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -742,6 +742,12 @@ static void init_locale(void)
+     if (!(messages = setlocale( LC_MESSAGES, "" )) && (messages = getenv( "LC_MESSAGES" )))
+         FIXME_(nls)( "Failed to set LC_MESSAGES to %s, is the locale supported?\n", debugstr_a(messages) );
+ 
++#ifdef __ANDROID__
++    /* bionic has no locale data: setlocale() answers "C.UTF-8" whatever LC_ALL names,
++     * so take the language from the variable itself */
++    if ((all = getenv( "LC_ALL" )) && all[0]) ctype = messages = all;
++#endif
++
+     if (!unix_to_win_locale( ctype, system_locale )) system_locale[0] = 0;
+     TRACE_(nls)( "Unix LC_CTYPE is %s, setting system locale to %s\n", debugstr_a(ctype), debugstr_a(user_locale) );
+ 
