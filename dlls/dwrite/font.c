@@ -5716,6 +5716,7 @@ static HRESULT WINAPI localfontfileloader_GetFilePathFromKey(IDWriteLocalFontFil
         return E_INVALIDARG;
 
     wcscpy(path, refkey->name);
+    ERR("Local font path returned to caller: %s\n", debugstr_w(path));
     return S_OK;
 }
 
