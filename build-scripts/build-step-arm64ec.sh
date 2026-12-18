@@ -324,6 +324,12 @@ do
       # WINE_SOCKET_POLL_FASTPATH=0 disables it
       "common/dlls_ntdll_unix_socket_c_recv_fastpath.patch"
 
+      # winedmo builds against FFmpeg 6 and later: big-endian PCM is byte-swapped after the
+      # null filter, as those versions have no public API for a custom bitstream filter
+      "common/dlls_winedmo_unix_private_h.patch"
+      "common/dlls_winedmo_libavcodec_pcm_byte_order_reverse_bsf_c.patch"
+      "common/dlls_winedmo_unix_demuxer_c.patch"
+
       # GetNativeSystemInfo() reports AMD64 to x64 processes (upstream c5a96a0b6c); MonoMod/MelonLoader/SMAPI
       # otherwise see ARM64 and write ARM64 detours into x64 CoreCLR code
       "arm64ec/dlls_kernelbase_memory_c_native_system_info.patch"

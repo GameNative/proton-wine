@@ -302,6 +302,12 @@ do
       # WINE_SOCKET_POLL_FASTPATH=0 disables it
       "common/dlls_ntdll_unix_socket_c_recv_fastpath.patch"
 
+      # winedmo builds against FFmpeg 6 and later: big-endian PCM is byte-swapped after the
+      # null filter, as those versions have no public API for a custom bitstream filter
+      "common/dlls_winedmo_unix_private_h.patch"
+      "common/dlls_winedmo_libavcodec_pcm_byte_order_reverse_bsf_c.patch"
+      "common/dlls_winedmo_unix_demuxer_c.patch"
+
       # recycle private unnamed semaphores on close/create without a server round trip
       # (Unity RenderNodeQueue); WINE_SEMAPHORE_RECYCLE=0 disables it
       "common/dlls_ntdll_unix_sync_c_semaphore_recycle.patch"

@@ -1,0 +1,89 @@
+diff --git a/dlls/winedmo/unix_demuxer.c b/dlls/winedmo/unix_demuxer.c
+index 24681e2d5df..c70160121ab 100644
+--- a/dlls/winedmo/unix_demuxer.c
++++ b/dlls/winedmo/unix_demuxer.c
+@@ -38,6 +38,7 @@ struct stream
+ {
+     AVBSFContext *filter;
+     BOOL eos;
++    unsigned int swap_bytes;
+ };
+ 
+ struct demuxer
+@@ -120,6 +121,44 @@ static BOOL codec_is_big_endian_pcm(enum AVCodecID codec_id)
+     }
+ }
+ 
++#if LIBAVCODEC_VERSION_MAJOR >= 60
++static enum AVCodecID little_endian_pcm( enum AVCodecID codec_id )
++{
++    switch (codec_id)
++    {
++    case AV_CODEC_ID_PCM_S16BE: return AV_CODEC_ID_PCM_S16LE;
++    case AV_CODEC_ID_PCM_S24BE: return AV_CODEC_ID_PCM_S24LE;
++    case AV_CODEC_ID_PCM_S32BE: return AV_CODEC_ID_PCM_S32LE;
++    case AV_CODEC_ID_PCM_S64BE: return AV_CODEC_ID_PCM_S64LE;
++    case AV_CODEC_ID_PCM_F32BE: return AV_CODEC_ID_PCM_F32LE;
++    case AV_CODEC_ID_PCM_F64BE: return AV_CODEC_ID_PCM_F64LE;
++    default: return codec_id;
++    }
++}
++#endif
++
++static void swap_sample_bytes( AVPacket *packet, unsigned int size )
++{
++    uint8_t *data, *end, tmp;
++    unsigned int i;
++
++    if (av_packet_make_writable( packet ) < 0)
++    {
++        WARN( "Failed to make packet writable\n" );
++        return;
++    }
++    end = packet->data + packet->size - packet->size % size;
++    for (data = packet->data; data < end; data += size)
++    {
++        for (i = 0; i < size / 2; i++)
++        {
++            tmp = data[i];
++            data[i] = data[size - 1 - i];
++            data[size - 1 - i] = tmp;
++        }
++    }
++}
++
+ static NTSTATUS demuxer_create_streams( struct demuxer *demuxer )
+ {
+     UINT i;
+@@ -145,9 +184,18 @@ static NTSTATUS demuxer_create_streams( struct demuxer *demuxer )
+         else if (codec_is_big_endian_pcm(par->codec_id))
+         {
+             /* WAVEFORMATEX does not contain endianness info, so this needs to be converted here. */
++#if LIBAVCODEC_VERSION_MAJOR < 60
+             if (av_bsf_alloc( &ff_pcm_byte_order_reverse_bsf, &stream->filter ) < 0) return STATUS_UNSUCCESSFUL;
+             avcodec_parameters_copy( stream->filter->par_in, par );
+             av_bsf_init( stream->filter );
++#else
++            /* FFmpeg 6 and later have no public API for a custom filter; swap after the null filter */
++            av_bsf_get_null_filter( &stream->filter );
++            avcodec_parameters_copy( stream->filter->par_in, par );
++            avcodec_parameters_copy( stream->filter->par_out, par );
++            stream->filter->par_out->codec_id = little_endian_pcm( par->codec_id );
++            if (!(par->bits_per_coded_sample % 8)) stream->swap_bytes = par->bits_per_coded_sample / 8;
++#endif
+             continue;
+         }
+ 
+@@ -344,7 +392,11 @@ static NTSTATUS demuxer_filter_packet( struct demuxer *demuxer, AVPacket **packe
+         if (!(stream = demuxer->last_stream)) ret = 0;
+         else
+         {
+-            if (!(ret = av_bsf_receive_packet( stream->filter, *packet ))) return STATUS_SUCCESS;
++            if (!(ret = av_bsf_receive_packet( stream->filter, *packet )))
++            {
++                if (stream->swap_bytes > 1) swap_sample_bytes( *packet, stream->swap_bytes );
++                return STATUS_SUCCESS;
++            }
+             if (ret == AVERROR_EOF) stream->eos = TRUE;
+             if (!ret || ret == AVERROR_EOF || ret == AVERROR(EAGAIN)) ret = 0;
+             else WARN( "Failed to read packet from filter, error %s.\n", debugstr_averr( ret ) );
