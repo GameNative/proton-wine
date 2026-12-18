@@ -60,11 +60,35 @@ export X_CFLAGS="-I$deps/include/X11"
 export X_LIBS="-landroid-sysvshm"
 export GSTREAMER_CFLAGS="-I$deps/include/gstreamer-1.0 -I$deps/include/glib-2.0 -I$deps/lib/glib-2.0/include -I$deps/glib-2.0/include -I$deps/lib/gstreamer-1.0/include"
 export GSTREAMER_LIBS="-L$deps/lib -lgstgl-1.0 -lgstapp-1.0 -lgstvideo-1.0 -lgstaudio-1.0 -lglib-2.0 -lgobject-2.0 -lgio-2.0 -lgsttag-1.0 -lgstbase-1.0 -lgstreamer-1.0"
-export FFMPEG_CFLAGS="-I$deps/include/libavutil -I$deps/include/libavcodec -I$deps/include/libavformat"
-export FFMPEG_LIBS="-L$deps/lib -lavutil -lavcodec -lavformat"
+# winedmo links the FFmpeg 7.1 the app runtime ships (libavcodec.so.61); the build tree has FFmpeg 8.
+# --build-ffmpeg builds 7.1 headers and libraries for linking only; nothing from it is packaged.
+export FFMPEG_VERSION="7.1.1"
+export FFMPEG_DIR="$HOME/ffmpeg-$FFMPEG_VERSION-$ARCH"
+export FFMPEG_CFLAGS="-I$FFMPEG_DIR/include"
+export FFMPEG_LIBS="-L$FFMPEG_DIR/lib -lavutil -lavcodec -lavformat"
+export LDFLAGS="-L$FFMPEG_DIR/lib $LDFLAGS"
 
 for arg in "$@"
 do
+  if [ "$arg" == "--build-ffmpeg" ]
+  then
+    if [ ! -f "$FFMPEG_DIR/lib/libavformat.so" ]; then
+      src="$HOME/ffmpeg-$FFMPEG_VERSION"
+      if [ ! -d "$src" ]; then
+        wget -q -O "$src.tar.xz" "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" || exit 1
+        tar -C "$HOME" -xf "$src.tar.xz" || exit 1
+      fi
+      (cd "$src" && ./configure --prefix="$FFMPEG_DIR" --enable-cross-compile --target-os=linux --arch=aarch64 --disable-symver \
+          --cc="$TOOLCHAIN/$TARGET-clang" --cxx="$TOOLCHAIN/$TARGET-clang++" --ar="$AR" --ranlib="$RANLIB" \
+          --nm="$TOOLCHAIN/llvm-nm" --strip="$STRIP" --sysroot="$TOOLCHAIN/../sysroot" \
+          --enable-shared --disable-static --enable-pic --disable-everything --disable-autodetect \
+          --disable-programs --disable-doc --disable-avdevice --disable-avfilter --disable-swscale \
+          --disable-network --disable-asm \
+        && make -j$(nproc) && make install) || exit 1
+    fi
+    ls -la "$FFMPEG_DIR/lib"
+  fi
+
   if [ "$arg" == "--build-sysvshm" ];
   then
     # Build android_sysvshm library
@@ -138,7 +162,7 @@ do
       --without-coreaudio \
       --without-cups \
       --without-dbus \
-      --without-ffmpeg \
+      --with-ffmpeg \
       --with-fontconfig \
       --with-freetype \
       --without-gcrypt \
