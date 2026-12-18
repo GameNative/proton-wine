@@ -1,0 +1,13 @@
+diff --git a/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c b/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c
+index 2237b1eaa84..2af3dc4311a 100644
+--- a/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c
++++ b/dlls/winedmo/libavcodec/pcm_byte_order_reverse_bsf.c
+@@ -24,7 +24,7 @@
+ #include "config.h"
+ #include "unix_private.h"
+ 
+-#ifdef HAVE_FFMPEG
++#if defined(HAVE_FFMPEG) && LIBAVCODEC_VERSION_MAJOR < 60
+ 
+ #define IS_EMPTY(pkt) (!(pkt)->data && !(pkt)->side_data_elems)
+ 

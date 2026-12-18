@@ -1,0 +1,13 @@
+diff --git a/dlls/winedmo/unix_private.h b/dlls/winedmo/unix_private.h
+index 8974afd5f72..6522a1ea012 100644
+--- a/dlls/winedmo/unix_private.h
++++ b/dlls/winedmo/unix_private.h
+@@ -45,7 +45,7 @@ extern void mediaconv_demuxer_exit(void);
+ extern int mediaconv_demuxer_open( AVFormatContext **ctx, struct stream_context *context );
+ 
+ /* libavcodec/pcm_byte_order_reverse.c */
+-#ifdef HAVE_FFMPEG
++#if defined(HAVE_FFMPEG) && LIBAVCODEC_VERSION_MAJOR < 60
+ extern const AVBitStreamFilter ff_pcm_byte_order_reverse_bsf;
+ #endif
+ 

@@ -158,6 +158,18 @@ jobs:
         run: |
           bash build-scripts/build-step-arm64ec.sh --build-sysvshm
 
+      - name: Cache FFmpeg for ${{ matrix.arch }}
+        if: matrix.arch == 'aarch64'
+        uses: actions/cache@v4
+        with:
+          path: ~/ffmpeg-7.1.1-aarch64
+          key: ffmpeg-7.1.1-aarch64-1
+
+      - name: Build FFmpeg for ${{ matrix.arch }}
+        if: matrix.arch == 'aarch64'
+        run: |
+          bash build-scripts/build-step-arm64ec.sh --build-ffmpeg
+
       - name: Build ntsync-android library for ${{ matrix.arch }}
         env:
           NTSYNC_ANDROID_DIR: ${{ github.workspace }}/ntsync-android
