@@ -433,6 +433,19 @@ EOF
     after_mb=$(du -sm "$OUTPUT_DIR" 2>/dev/null | cut -f1)
     echo "OUTPUT tree: ${before_mb}MB -> ${after_mb}MB after strip."
 
+    # ICU 68 from Valve's Proton, unstripped: Wine's icu.dll forwards every export to icuuc68/icuin68.
+    # They are not builtins, so they only load from system32/syswow64, where the app copies this tree.
+    ICU_URL="https://raw.githubusercontent.com/ValveSoftware/Proton/4e21446d57c7db2c092aa6198720b6e6e264eeee/icu"
+    ICU_TMP="$(mktemp -d)"
+    for icu in "x86_64 x86_64-windows 5fc3a5cf3af42d96f11c59db3033401ebd9488a2807175dd1931c873ca9a3387" \
+               "x86 i386-windows baca946cfcd542ef6db86193660dfd65040673ce293ee46ad9442fdd3286b640"; do
+      read -r icu_arch icu_dir icu_sha256 <<< "$icu"
+      wget -q -O "$ICU_TMP/icu-6.8.2-$icu_arch.tar.xz" "$ICU_URL/icu-6.8.2-$icu_arch.tar.xz" || exit 1
+      echo "$icu_sha256  $ICU_TMP/icu-6.8.2-$icu_arch.tar.xz" | sha256sum -c - || exit 1
+      tar --no-same-owner -xf "$ICU_TMP/icu-6.8.2-$icu_arch.tar.xz" -C "$OUTPUT_DIR/lib/wine/$icu_dir" || exit 1
+    done
+    rm -rf "$ICU_TMP"
+
     # symlinking wine binaries to $install_dir/bin
     ln -sf ../lib/wine/x86_64-unix/wine "$install_dir/bin/wine"
     ln -sf ../lib/wine/x86_64-unix/wine "$OUTPUT_DIR/bin/wine"
