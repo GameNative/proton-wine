@@ -1,0 +1,28 @@
+diff --git a/loader/main.c b/loader/main.c
+index f7cf348118b..12054e73327 100644
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -31,6 +31,9 @@
+ #include <unistd.h>
+ #include <dlfcn.h>
+ #include <limits.h>
++#ifdef __ANDROID__
++#include <malloc.h>
++#endif
+ #ifdef HAVE_SYS_SYSCTL_H
+ # include <sys/sysctl.h>
+ #endif
+@@ -189,6 +192,13 @@ int main( int argc, char *argv[] )
+ {
+     void *handle;
+ 
++#if defined(__ANDROID__) && defined(M_BIONIC_SET_HEAP_TAGGING_LEVEL)
++    /* Untagged heap pointers, as on desktop Linux: GPU drivers return heap pointers as
++     * Vulkan handles, and a tagged one reads as negative to the Windows program.
++     * Pointers allocated earlier keep their tag, so this runs first. */
++    mallopt( M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE );
++#endif
++
+     init_reserved_areas();
+ 
+     if ((handle = try_dlopen( get_self_exe() )) ||

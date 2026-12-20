@@ -1,0 +1,25 @@
+diff --git a/server/main.c b/server/main.c
+index 7f6912bc01b..0cd0b73c63e 100644
+--- a/server/main.c
++++ b/server/main.c
+@@ -28,6 +28,9 @@
+ #include <stdlib.h>
+ #include <sys/time.h>
+ #include <unistd.h>
++#ifdef __ANDROID__
++#include <malloc.h>
++#endif
+ #ifdef HAVE_SYS_RESOURCE_H
+ # include <sys/resource.h>
+ #endif
+@@ -246,6 +249,10 @@ static void init_limits(void)
+ 
+ int main( int argc, char *argv[] )
+ {
++#if defined(__ANDROID__) && defined(M_BIONIC_SET_HEAP_TAGGING_LEVEL)
++    /* untagged heap pointers, as in the Wine processes */
++    mallopt( M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE );
++#endif
+     setvbuf( stderr, NULL, _IOLBF, 0 );
+     server_argv0 = argv[0];
+     parse_options( argc, argv, "d::fhk::p::vw", long_options, option_callback );
