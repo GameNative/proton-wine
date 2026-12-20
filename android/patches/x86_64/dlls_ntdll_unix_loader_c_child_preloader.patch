@@ -1,0 +1,25 @@
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index f1e26bc9b6b..6149901586e 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -567,6 +567,12 @@ static void preloader_exec( char **argv, WORD machine )
+ {
+ #ifdef HAVE_WINE_PRELOADER
+ #if !defined(__arm__) && !defined(__aarch64__)
++#ifdef __ANDROID__
++    /* the Android package has no i386-unix directory: wine64-preloader is beside the loader */
++    if (machine == IMAGE_FILE_MACHINE_AMD64)
++        asprintf( &argv[0], "%s64-preloader", argv[1] );
++    else
++#else
+     const char *p;
+ 
+     if (machine == IMAGE_FILE_MACHINE_AMD64
+@@ -576,6 +582,7 @@ static void preloader_exec( char **argv, WORD machine )
+         asprintf( &argv[1], "%si386-unix/wine64", p );
+     }
+     else
++#endif
+ #endif
+         asprintf( &argv[0], "%s-preloader", argv[1] );
+ 

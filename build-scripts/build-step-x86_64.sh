@@ -273,6 +273,8 @@ do
 
       # loader patch
       "x86_64/dlls_ntdll_unix_loader_c.patch"
+      # child processes: wine64-preloader beside the loader (the package has no i386-unix directory)
+      "x86_64/dlls_ntdll_unix_loader_c_child_preloader.patch"
 
       # FEX unixlib loader (MemoryWineLoadUnixLibByName) support patches
       "common/include_winternl_h.patch"
