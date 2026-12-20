@@ -285,6 +285,11 @@ do
       "common/dlls_ntdll_unix_env_c_android_language.patch"
       "common/dlls_shell32_shlfileop_c.patch"
 
+      # untagged heap pointers in every Wine process, as on desktop Linux: GPU drivers return heap
+      # pointers as Vulkan handles, and a tagged one reads as negative to the Windows program (RimWorld 1.7)
+      "common/loader_main_c_heap_tagging.patch"
+      "common/server_main_c_heap_tagging.patch"
+
       # rsaenh
       "common/dlls_rsaenh_rsaenh_c.patch"
 
