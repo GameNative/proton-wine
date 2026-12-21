@@ -2617,6 +2617,8 @@ static HRESULT WINAPI fontfallback_MapCharacters(IDWriteFontFallback1 *iface, ID
 {
     struct dwrite_fontfallback *fallback = impl_from_IDWriteFontFallback1(iface);
     IDWriteFont3 *font;
+    struct text_source_context context;
+    HRESULT hr;
 
     TRACE("%p, %p, %u, %u, %p, %s, %u, %u, %u, %p, %p, %p.\n", iface, source, position, length,
         basecollection, debugstr_w(basefamily), weight, style, stretch, mapped_length, ret_font, scale);
@@ -2649,7 +2651,25 @@ static HRESULT WINAPI fontfallback_MapCharacters(IDWriteFontFallback1 *iface, ID
         }
     }
 
-    return fallback_map_characters(fallback, source, position, length, weight, style, stretch, ret_font, mapped_length, scale);
+    hr = fallback_map_characters(fallback, source, position, length, weight, style, stretch, ret_font, mapped_length, scale);
+
+    /* The game's private title font relies on system fallback for price and credit punctuation. */
+    if (!*ret_font && (SUCCEEDED(hr) || hr == E_NOTIMPL) && basefamily && !wcsicmp(basefamily, L"Retroma Vibes")
+            && length == 1 && SUCCEEDED(text_source_context_init(&context, source, position, length))
+            && !text_source_get_next_u32_char(&context) && (context.ch == '$' || context.ch == 0x2019)
+            && SUCCEEDED(create_matching_font(fallback->systemcollection, L"Tahoma", weight, style, stretch,
+                    &IID_IDWriteFont3, (void **)&font)))
+    {
+        if (IDWriteFont3_HasCharacter(font, context.ch))
+        {
+            *ret_font = (IDWriteFont *)font;
+            *mapped_length = 1;
+            *scale = 1.0f;
+            return S_OK;
+        }
+        IDWriteFont3_Release(font);
+    }
+    return hr;
 }
 
 static HRESULT WINAPI fontfallback1_MapCharacters(IDWriteFontFallback1 *iface, IDWriteTextAnalysisSource *source,
