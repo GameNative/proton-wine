@@ -1,0 +1,74 @@
+diff --git a/dlls/nsiproxy.sys/ndis.c b/dlls/nsiproxy.sys/ndis.c
+index ff5dcc8..f0730af 100644
+--- a/dlls/nsiproxy.sys/ndis.c
++++ b/dlls/nsiproxy.sys/ndis.c
+@@ -29,6 +29,7 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <sys/ioctl.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ #ifdef HAVE_NET_IF_H
+@@ -294,6 +295,44 @@ static int fake_ethernet_adapter(void)
+     return cached;
+ }
+ 
++#ifdef __ANDROID__
++/* Android hides hardware addresses from apps, so ethernet and Wi-Fi interfaces get a made-up
++ * one that stays the same: Realtek prefix 00:e0:4c, then three bytes from a hash of the
++ * container's drive_c directory (inode and device, fixed while the container exists) and the
++ * interface name. */
++static void android_phys_addr( const char *name, IF_PHYSICAL_ADDRESS *phys_addr )
++{
++    const char *prefix = getenv( "WINEPREFIX" );
++    ULONGLONG ids[2] = { 0, 0 };
++    UINT hash = 2166136261u;
++    const BYTE *p;
++    char path[4096];
++    struct stat st;
++    unsigned int i;
++
++    if (prefix && strlen( prefix ) < sizeof(path) - sizeof("/drive_c"))
++    {
++        strcpy( path, prefix );
++        strcat( path, "/drive_c" );
++        if (!stat( path, &st ))
++        {
++            ids[0] = st.st_ino;
++            ids[1] = st.st_dev;
++        }
++    }
++    for (p = (const BYTE *)ids, i = 0; i < sizeof(ids); i++) hash = (hash ^ p[i]) * 16777619u;
++    for (p = (const BYTE *)name; *p; p++) hash = (hash ^ *p) * 16777619u;
++
++    phys_addr->Length = 6;
++    phys_addr->Address[0] = 0x00;
++    phys_addr->Address[1] = 0xe0;
++    phys_addr->Address[2] = 0x4c;
++    phys_addr->Address[3] = hash >> 16;
++    phys_addr->Address[4] = hash >> 8;
++    phys_addr->Address[5] = hash;
++}
++#endif
++
+ static struct if_entry *add_entry( UINT index, const char *name )
+ {
+     struct if_entry *entry;
+@@ -314,12 +353,16 @@ static struct if_entry *add_entry( UINT index, const char *name )
+ #ifndef __ANDROID__
+     if_get_physical( name, &entry->if_type, &entry->if_phys_addr );
+ #else
++    entry->if_type = MIB_IF_TYPE_OTHER;
++    memset( &entry->if_phys_addr, 0, sizeof(entry->if_phys_addr) );
+     if (strstr(name, "wlan") || strstr(name, "en") || strstr(name, "eth") || strstr(name, "dummy"))
+         entry->if_type = MIB_IF_TYPE_ETHERNET;
+     else if (strstr(name, "lo"))
+         entry->if_type = MIB_IF_TYPE_LOOPBACK;
+     else if (strstr(name, "rmnet"))
+         entry->if_type = MIB_IF_TYPE_PPP;
++    if (entry->if_type == MIB_IF_TYPE_ETHERNET)
++        android_phys_addr( name, &entry->if_phys_addr );
+ #endif
+ 
+     entry->if_luid.Info.Reserved = 0;

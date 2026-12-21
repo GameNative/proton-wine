@@ -1,0 +1,61 @@
+diff --git a/dlls/nsiproxy.sys/ip.c b/dlls/nsiproxy.sys/ip.c
+index a6d5d8a..75826b4 100644
+--- a/dlls/nsiproxy.sys/ip.c
++++ b/dlls/nsiproxy.sys/ip.c
+@@ -1504,8 +1504,20 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void
+         if (wine_new_ndis) {
+             TRACE( "Using alternative ndis implementation, output will be limited\n" );
+             struct ifaddrs *ifap;
+-            struct in_addr mask;
++            struct ifaddrs *ifa, *default_ifa = NULL;
++            struct in_addr mask, gateway;
++            NET_LUID luid;
+             getifaddrs( &ifap );
++            /* the default route goes on the first IPv4 interface that is up and not loopback,
++             * preferring ethernet and Wi-Fi over cellular */
++            for (ifa = ifap; ifa->ifa_next != NULL; ifa = ifa->ifa_next)
++            {
++                if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET || !ifa->ifa_netmask) continue;
++                if ((ifa->ifa_flags & (IFF_UP | IFF_LOOPBACK)) != IFF_UP) continue;
++                if (!convert_unix_name_to_luid( ifa->ifa_name, &luid )) continue;
++                if (luid.Info.IfType == MIB_IF_TYPE_ETHERNET) { default_ifa = ifa; break; }
++                if (!default_ifa) default_ifa = ifa;
++            }
+             while (ifap->ifa_next != NULL) {
+                 if (!convert_unix_name_to_luid( ifap->ifa_name, &entry.luid )) {
+                     ifap = ifap->ifa_next;
+@@ -1524,7 +1536,10 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void
+                 entry.metric = 0;
+                 struct sockaddr_in *nm = (struct sockaddr_in *)ifap->ifa_netmask;
+                 mask.s_addr = nm->sin_addr.s_addr;
+-                entry.next_hop.s_addr = (entry.prefix.s_addr & mask.s_addr) | htonl(1);
++                entry.prefix.s_addr &= mask.s_addr;
++                /* the subnet is on-link; the guessed gateway goes on the default route below */
++                gateway.s_addr = entry.prefix.s_addr | htonl(1);
++                entry.next_hop.s_addr = 0;
+                 entry.prefix_len = mask_v4_to_prefix( &mask );
+                 entry.protocol = MIB_IPPROTO_LOCAL;
+                 entry.loopback = (ifap->ifa_flags & IFF_LOOPBACK) ? 1 : 0;
+@@ -1537,6 +1552,22 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void
+                     static_data = (BYTE *)static_data + static_size;
+                 }
+                 num++;
++                if (ifap == default_ifa)
++                {
++                    entry.prefix.s_addr = 0;
++                    entry.prefix_len = 0;
++                    entry.next_hop = gateway;
++                    entry.protocol = MIB_IPPROTO_NETMGMT;
++                    if (num < *count)
++                    {
++                        ipv4_forward_fill_entry( &entry, key_data, rw_data, dynamic_data, static_data );
++                        key_data = (BYTE *)key_data + key_size;
++                        rw_data = (BYTE *)rw_data + rw_size;
++                        dynamic_data = (BYTE *)dynamic_data + dynamic_size;
++                        static_data = (BYTE *)static_data + static_size;
++                    }
++                    num++;
++                }
+                 ifap = ifap->ifa_next;
+             }
+         } else {
