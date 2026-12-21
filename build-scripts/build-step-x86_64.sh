@@ -240,6 +240,7 @@ do
       "common/server_mapping_c_image_pool.patch"
       "common/dlls_ntdll_unix_virtual_c_relocate_high_allocs.patch"
       "common/dlls_ntdll_unix_virtual_c_reserve_within_host_limit.patch"
+      "common/dlls_ntdll_unix_virtual_c_arena_layout_39bit.patch"
 
       # syscall Patches
       "x86_64/dlls_ntdll_unix_signal_x86_64_c.patch"

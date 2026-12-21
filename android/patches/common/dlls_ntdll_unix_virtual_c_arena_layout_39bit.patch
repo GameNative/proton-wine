@@ -1,0 +1,141 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 7469860..a4fe75b 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3304,6 +3304,125 @@ static IMAGE_BASE_RELOCATION *process_relocation_block( char *page, IMAGE_BASE_R
+ }
+ 
+ 
++#ifdef _WIN64
++
++/* Some games' memory allocator places its arena right above the exe: a 256 GB region, then two
++ * pools at +256 GB and +512 GB, ending at +768 GB. All of it comes from three mov immediates in
++ * one setup routine (region size 0x4000000000, arena end 0xc000000000, pool step 0x4000000000).
++ * Android kernels with 39 address bits stop at 512 GB, so the game writes to addresses that
++ * cannot be mapped. When the arena does not fit below the host limit, the routine is found by
++ * its code pattern and the three sizes are divided by 4 in the private copy of the image. */
++
++#define ARENA_STEP 0x4000000000ull
++#define ARENA_END  0xc000000000ull
++
++/* mov r64, imm64 (REX.W B8+r) with the given immediate at offset i */
++static BOOL is_mov_imm64( const BYTE *code, SIZE_T size, SIZE_T i, UINT64 imm )
++{
++    if (i > size || size - i < 10) return FALSE;
++    if ((code[i] != 0x48 && code[i] != 0x49) || code[i + 1] < 0xb8 || code[i + 1] > 0xbf) return FALSE;
++    return !memcmp( code + i + 2, &imm, sizeof(imm) );
++}
++
++static unsigned int mov_imm64_reg( const BYTE *code, SIZE_T i )
++{
++    return ((code[i] & 1) << 3) | (code[i + 1] - 0xb8);
++}
++
++/* count register-form 64-bit adds (opcodes 01 and 03) in [i, i + len) that read or write reg */
++static unsigned int count_reg_adds( const BYTE *code, SIZE_T size, SIZE_T i, SIZE_T len,
++                                    unsigned int reg, BOOL read )
++{
++    unsigned int count = 0, r, m;
++    SIZE_T end = min( i + len, size - 2 );
++
++    for (; i < end; i++)
++    {
++        if ((code[i] & 0xf8) != 0x48 || (code[i + 1] != 0x01 && code[i + 1] != 0x03)) continue;
++        if ((code[i + 2] >> 6) != 3) continue;
++        r = (((code[i] >> 2) & 1) << 3) | ((code[i + 2] >> 3) & 7);
++        m = ((code[i] & 1) << 3) | (code[i + 2] & 7);
++        if (code[i + 1] == 0x01 ? (read ? r : m) == reg : (read ? m : r) == reg) count++;
++    }
++    return count;
++}
++
++/* Finds the arena setup in code: the arena end mov, a region size mov up to 0x80 bytes before
++ * it, a step mov up to 0x80 bytes after it, the end added to a base right after it, and the step
++ * added to bases at least twice. Returns the number of matches; offsets are those of the last. */
++static unsigned int find_arena_setup( const BYTE *code, SIZE_T size, SIZE_T *region, SIZE_T *end, SIZE_T *step )
++{
++    unsigned int count = 0;
++    const BYTE *p;
++    SIZE_T i, a, r, s;
++
++    if (size < 16) return 0;
++    for (i = 6; i < size - 3; i++)
++    {
++        if (!(p = memchr( code + i, 0xc0, size - 3 - i ))) break;
++        i = p - code;
++        a = i - 6;
++        if (!is_mov_imm64( code, size, a, ARENA_END )) continue;
++        if (count_reg_adds( code, size, a + 10, 0x10, mov_imm64_reg( code, a ), FALSE ) < 1) continue;
++        for (r = a - 10; r + 0x80 >= a && r < a; r--)
++            if (is_mov_imm64( code, size, r, ARENA_STEP )) break;
++        if (r + 0x80 < a || r >= a) continue;
++        for (s = a + 10; s <= a + 0x80; s++)
++            if (is_mov_imm64( code, size, s, ARENA_STEP )) break;
++        if (s > a + 0x80 || s + 10 - r > 0x100) continue;
++        if (count_reg_adds( code, size, s + 10, 0x40, mov_imm64_reg( code, s ), TRUE ) < 2) continue;
++        *region = r;
++        *end = a;
++        *step = s;
++        count++;
++    }
++    return count;
++}
++
++static void fix_arena_layout( char *ptr, SIZE_T total_size, const IMAGE_NT_HEADERS *nt,
++                              const IMAGE_SECTION_HEADER *sec, const UNICODE_STRING *nt_name )
++{
++    static const UINT64 new_step = ARENA_STEP / 4, new_end = ARENA_END / 4;
++    const char *env = getenv( "WINE_DISABLE_IMAGE_LAYOUT_FIX" );
++    SIZE_T region = 0, end = 0, step = 0, start = 0, size, r, e, s;
++    unsigned int i, count = 0, n;
++    char *image_end = ptr + total_size;
++
++    if (env && atoi( env )) return;
++    if (nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64) return;
++    if (nt->FileHeader.Characteristics & IMAGE_FILE_DLL) return;
++    if ((char *)host_addr_space_limit - image_end >= (INT_PTR)ARENA_END) return;
++    if ((char *)host_addr_space_limit - image_end < (INT_PTR)new_end) return;
++
++    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
++    {
++        if (!(sec[i].Characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE))) continue;
++        if (sec[i].Characteristics & IMAGE_SCN_MEM_SHARED) continue;
++        if (!sec[i].PointerToRawData || sec[i].VirtualAddress >= total_size) continue;
++        size = sec[i].SizeOfRawData;
++        if (sec[i].Misc.VirtualSize) size = min( size, sec[i].Misc.VirtualSize );
++        size = min( size, total_size - sec[i].VirtualAddress );
++        if ((n = find_arena_setup( (BYTE *)ptr + sec[i].VirtualAddress, size, &r, &e, &s )))
++        {
++            start = sec[i].VirtualAddress;
++            region = r;
++            end = e;
++            step = s;
++            count += n;
++        }
++    }
++    if (count > 1) WARN_(module)( "%s: %u arena setups found, image left unchanged\n", debugstr_us(nt_name), count );
++    if (count != 1) return;
++
++    memcpy( ptr + start + region + 2, &new_step, sizeof(new_step) );
++    memcpy( ptr + start + end + 2, &new_end, sizeof(new_end) );
++    memcpy( ptr + start + step + 2, &new_step, sizeof(new_step) );
++    WARN_(module)( "%s: arena layout scaled down to fit the host address space, at rva %lx %lx %lx\n",
++                   debugstr_us(nt_name), start + region, start + end, start + step );
++}
++
++#endif /* _WIN64 */
++
+ /***********************************************************************
+  *           map_image_into_view
+  *
+@@ -3519,6 +3638,10 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+         }
+     }
+ 
++#ifdef _WIN64
++    fix_arena_layout( ptr, total_size, nt, sec, nt_name );
++#endif
++
+     /* set the image protections */
+ 
+     set_vprot( view, ptr, ROUND_SIZE( 0, header_size, align_mask ), VPROT_COMMITTED | VPROT_READ );
