@@ -1,0 +1,22 @@
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 52b6e70585c..ec2bb8e5079 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -2893,7 +2893,7 @@ static NTSTATUS open_known_dll( const WCHAR *libname, UNICODE_STRING *nt_name, W
+     OBJECT_ATTRIBUTES attr;
+ 
+     if (!known_dlls_ntdir) return STATUS_DLL_NOT_FOUND;
+-#if !defined(__arm64ec__) && !defined(__aarch64__)
++#ifndef __aarch64__
+     if (libname && !_wcsicmp( libname, L"ucrtbase.dll" )) return STATUS_DLL_NOT_FOUND;
+ #endif
+     RtlInitUnicodeString( &str, libname );
+@@ -3436,7 +3436,7 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
+         if (status == STATUS_SUCCESS)
+         {
+             TRACE ("found %s for %s\n", debugstr_w(fullname), debugstr_w(libname) );
+-#if !defined(__arm64ec__) && !defined(__aarch64__)
++#ifndef __aarch64__
+             {
+                 static const WCHAR ucrtbase[] = L"ucrtbase.dll";
+                 unsigned int len = wcslen( fullname );

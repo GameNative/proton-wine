@@ -362,6 +362,10 @@ do
       # never reaches user context (Wine MR !12262, Wine bug 60405)
       "arm64ec/dlls_ntdll_cpsr_reserved_bits.patch"
 
+      # x64 processes search for ucrtbase.dll by the common rules, as in Proton on x86-64, so a
+      # ucrtbase.dll shipped beside the exe is used again (FINAL FANTASY XII THE ZODIAC AGE save folder)
+      "arm64ec/dlls_ntdll_loader_c_app_local_ucrtbase.patch"
+
       # 1. Thread Suspension Patches
       "test-bylaws/dlls_ntdll_unix_debug_c.patch"
       "test-bylaws/dlls_ntdll_unix_signal_arm64_c.patch"
