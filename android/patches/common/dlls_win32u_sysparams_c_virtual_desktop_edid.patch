@@ -1,0 +1,81 @@
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 3a964dbe501..2cb2eb76974 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -2915,11 +2915,67 @@ static BOOL get_default_desktop_size( DWORD *width, DWORD *height )
+     return TRUE;
+ }
+ 
++/* a virtual desktop monitor has no host EDID, generate one for its current mode */
++static UINT get_virtual_monitor_edid( unsigned char *edid, const DEVMODEW *mode )
++{
++    UINT width = mode->dmPelsWidth, height = mode->dmPelsHeight, freq = mode->dmDisplayFrequency;
++    UINT hblank = 160, vblank = 30, mwidth, mheight, clock, i;
++    unsigned char *p, sum = 0;
++
++    if (!width || !height || width > 0xfff || height > 0xfff) return 0;
++    if (!freq) freq = 60;
++    mwidth = width * 254 / 960; /* millimeters at 96 dpi */
++    mheight = height * 254 / 960;
++    clock = (width + hblank) * (height + vblank) / 100 * freq / 100;
++    clock = max( 1, min( clock, 0xffff ) );
++
++    memset( edid, 0, 128 );
++    memset( edid + 1, 0xff, 6 );
++    edid[18] = 1;
++    edid[19] = 4;
++    edid[20] = 0xa0; /* digital input, 8 bit depth */
++    edid[21] = min( mwidth / 10, 0xff );
++    edid[22] = min( mheight / 10, 0xff );
++    edid[24] = 0x6;
++    memset( edid + 38, 1, 16 );
++
++    p = edid + 54; /* detailed timing descriptor */
++    p[0] = clock;
++    p[1] = clock >> 8;
++    p[2] = width;
++    p[3] = hblank;
++    p[4] = ((width >> 8) << 4) | (hblank >> 8);
++    p[5] = height;
++    p[6] = vblank;
++    p[7] = ((height >> 8) << 4) | (vblank >> 8);
++    p[8] = 48;
++    p[9] = 32;
++    p[10] = (3 << 4) | 5;
++    p[12] = mwidth;
++    p[13] = mheight;
++    p[14] = (((mwidth >> 8) & 0xf) << 4) | ((mheight >> 8) & 0xf);
++    p[17] = 0x1e;
++
++    p += 18; /* display name */
++    p[3] = 0xfc;
++    memcpy( p + 5, "Default\n     ", 13 );
++
++    p += 18;
++    p[3] = 0x10;
++    p += 18;
++    p[3] = 0x10;
++
++    for (i = 0; i < 127; i++) sum += edid[i];
++    edid[127] = 256 - sum;
++    return 128;
++}
++
+ static BOOL add_virtual_source( struct device_manager_ctx *ctx )
+ {
+     DEVMODEW current = {.dmSize = sizeof(current)}, initial = ctx->primary, maximum = ctx->primary, *modes;
+     struct source *physical, *source;
+     struct gdi_monitor monitor = {0};
++    unsigned char edid[128];
+     UINT modes_count;
+     struct gpu *gpu;
+ 
+@@ -2974,6 +3030,8 @@ static BOOL add_virtual_source( struct device_manager_ctx *ctx )
+     monitor.rc_monitor.bottom = current.dmPelsHeight;
+     monitor.rc_work.right = current.dmPelsWidth;
+     monitor.rc_work.bottom = current.dmPelsHeight;
++    monitor.edid = edid;
++    monitor.edid_len = get_virtual_monitor_edid( edid, &current );
+     add_monitor( &monitor, ctx );
+ 
+     /* Expose the virtual source display modes as physical modes, to avoid DPI scaling */
