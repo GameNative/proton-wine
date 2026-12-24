@@ -217,6 +217,9 @@ do
       "common/dlls_crypt32_cert_c.patch"
       "common/dlls_win32u_sysparams_c.patch"
 
+      # win32u: the virtual desktop monitor gets a generated EDID; without one UE 4.16 lists no monitors
+      "common/dlls_win32u_sysparams_c_virtual_desktop_edid.patch"
+
       # win32u: skip the OpenGL GPU enumeration when EGL is off; it ran the GLX/zink init inside the
       # winex11 attach, which crashes on old Mali drivers and leaves every process without a display driver
       "common/dlls_win32u_opengl_c_gl_gpus_egl.patch"
