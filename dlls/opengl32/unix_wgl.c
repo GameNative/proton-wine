@@ -1859,6 +1859,89 @@ void wrap_glReadPixels( TEB *teb, GLint x, GLint y, GLsizei width, GLsizei heigh
     funcs->p_glReadPixels( x, y, width, height, format, type, pixels );
 }
 
+/* Arkanoid uploads three single-level atlases even when GL_MAX_TEXTURE_SIZE
+ * is smaller. Scale both storage and the full upload to keep normalized UVs. */
+static BOOL arkanoid_atlas( const struct opengl_funcs *funcs, GLenum target, GLsizei width, GLsizei height )
+{
+    static const char exe[] = "arkanoid-eternalbattle.exe";
+    const WCHAR *name, *p;
+    unsigned int i;
+    GLint limit = 0;
+
+    if (target != GL_TEXTURE_2D || width != 16384 || (height != 8192 && height != 16384)) return FALSE;
+    name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
+    if (!name) return FALSE;
+    if ((p = wcsrchr( name, '/' ))) name = p + 1;
+    if ((p = wcsrchr( name, '\\' ))) name = p + 1;
+    for (i = 0; exe[i]; ++i)
+        if (RtlDowncaseUnicodeChar( name[i] ) != exe[i]) return FALSE;
+    if (name[i]) return FALSE;
+
+    funcs->p_glGetIntegerv( GL_MAX_TEXTURE_SIZE, &limit );
+    return limit >= width / 2 && limit < width;
+}
+
+void wrap_glTexStorage2D( TEB *teb, GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height )
+{
+    const struct opengl_funcs *funcs = teb->glTable;
+
+    if (levels == 1 && internalformat == GL_RGBA8 && arkanoid_atlas( funcs, target, width, height ))
+    {
+        width /= 2;
+        height /= 2;
+    }
+    funcs->p_glTexStorage2D( target, levels, internalformat, width, height );
+}
+
+static BOOL arkanoid_upload( const struct opengl_funcs *funcs, GLsizei width, GLsizei height, const GLubyte *src )
+{
+    enum { rows = 32 };
+    GLint value = 0, x, y, row, c;
+    GLubyte *buf;
+
+    /* Never dereference a buffer offset or assume a non-default row layout. */
+    funcs->p_glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &value );
+    if (value) return FALSE;
+    funcs->p_glGetIntegerv( GL_UNPACK_ROW_LENGTH, &value );
+    if (value) return FALSE;
+    funcs->p_glGetIntegerv( GL_UNPACK_SKIP_ROWS, &value );
+    if (value) return FALSE;
+    funcs->p_glGetIntegerv( GL_UNPACK_SKIP_PIXELS, &value );
+    if (value) return FALSE;
+    funcs->p_glGetTexLevelParameteriv( GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &value );
+    if (value != width / 2) return FALSE;
+    funcs->p_glGetTexLevelParameteriv( GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &value );
+    if (value != height / 2) return FALSE;
+
+    /* Both output heights are multiples of rows. Bound temporary space to 1 MiB. */
+    if (!(buf = malloc( rows * (width / 2) * 4 ))) return FALSE;
+    for (y = 0; y < height / 2; y += rows)
+    {
+        GLubyte *dst = buf;
+        for (row = 0; row < rows; ++row)
+        {
+            const GLubyte *a = src + (y + row) * 2 * width * 4, *b = a + width * 4;
+            for (x = 0; x < width / 2; ++x, a += 8, b += 8)
+                for (c = 0; c < 4; ++c)
+                    *dst++ = (a[c] + a[c+4] + b[c] + b[c+4] + 2) / 4;
+        }
+        funcs->p_glTexSubImage2D( GL_TEXTURE_2D, 0, 0, y, width / 2, rows, GL_RGBA, GL_UNSIGNED_BYTE, buf );
+    }
+    free( buf );
+    FIXME( "Arkanoid: downsampled %dx%d atlas to %dx%d.\n", width, height, width / 2, height / 2 );
+    return TRUE;
+}
+
+void wrap_glTexSubImage2D( TEB *teb, GLenum target, GLint level, GLint xoffset, GLint yoffset,
+                           GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels )
+{
+    const struct opengl_funcs *funcs = teb->glTable;
+
+    if (!level && !xoffset && !yoffset && pixels && format == GL_RGBA && type == GL_UNSIGNED_BYTE
+        && arkanoid_atlas( funcs, target, width, height ) && arkanoid_upload( funcs, width, height, pixels )) return;
+    funcs->p_glTexSubImage2D( target, level, xoffset, yoffset, width, height, format, type, pixels );
+}
+
 void wrap_glViewport( TEB *teb, GLint x, GLint y, GLsizei width, GLsizei height )
 {
     const struct opengl_funcs *funcs = teb->glTable;
