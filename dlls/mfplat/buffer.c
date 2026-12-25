@@ -990,6 +990,43 @@ static HRESULT dxgi_surface_buffer_map(struct buffer *buffer, MF2DBuffer_LockFla
     return hr;
 }
 
+static void sample_nv12_upload(struct buffer *buffer)
+{
+    static LONG uploads;
+    const D3D11_MAPPED_SUBRESOURCE *map = &buffer->dxgi_surface.map_desc;
+    const BYTE *luma = map->pData, *chroma;
+    unsigned int x, y, c, low[3] = {255, 255, 255}, high[3] = {0};
+    D3D11_TEXTURE2D_DESC desc;
+    LONG seq;
+
+    ID3D11Texture2D_GetDesc(buffer->dxgi_surface.rb_texture, &desc);
+    if (desc.Format != DXGI_FORMAT_NV12 || desc.Width < 2 || desc.Height < 2 ||
+            !luma || map->RowPitch < desc.Width)
+        return;
+    seq = InterlockedIncrement(&uploads);
+    if (seq > 4 && seq % 30)
+        return;
+
+    chroma = luma + (SIZE_T)map->RowPitch * desc.Height;
+    for (y = 0; y < 32; ++y)
+    {
+        unsigned int row = (2 * y + 1) * (desc.Height / 2) / 64;
+        for (x = 0; x < 32; ++x)
+        {
+            unsigned int col = (2 * x + 1) * (desc.Width / 2) / 64;
+            const BYTE *uv = chroma + (SIZE_T)row * map->RowPitch + 2 * col;
+            BYTE values[3] = {luma[(SIZE_T)(2 * row) * map->RowPitch + 2 * col], uv[0], uv[1]};
+            for (c = 0; c < 3; ++c)
+            {
+                if (values[c] < low[c]) low[c] = values[c];
+                if (values[c] > high[c]) high[c] = values[c];
+            }
+        }
+    }
+    FIXME("NV12 upload %ld %ux%u pitch %u: sampled Y %u-%u U %u-%u V %u-%u.\n",
+            seq, desc.Width, desc.Height, map->RowPitch, low[0], high[0], low[1], high[1], low[2], high[2]);
+}
+
 static void dxgi_surface_buffer_unmap(struct buffer *buffer, MF2DBuffer_LockFlags flags)
 {
     ID3D11DeviceContext *immediate_context;
@@ -997,6 +1034,8 @@ static void dxgi_surface_buffer_unmap(struct buffer *buffer, MF2DBuffer_LockFlag
 
     ID3D11Texture2D_GetDevice(buffer->dxgi_surface.texture, &device);
     ID3D11Device_GetImmediateContext(device, &immediate_context);
+    if (flags & MF2DBuffer_LockFlags_Write)
+        sample_nv12_upload(buffer);
     ID3D11DeviceContext_Unmap(immediate_context, (ID3D11Resource *)buffer->dxgi_surface.rb_texture, 0);
     memset(&buffer->dxgi_surface.map_desc, 0, sizeof(buffer->dxgi_surface.map_desc));
 
