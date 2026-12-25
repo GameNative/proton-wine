@@ -2329,10 +2329,75 @@ NTSTATUS WINAPI NtQueryTimer( HANDLE handle, TIMER_INFORMATION_CLASS class,
 }
 
 
-/******************************************************************
- *		NtWaitForMultipleObjects (NTDLL.@)
- */
-NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WAIT_TYPE type,
+/* Other renderer threads keep waiting during a stall. Let them report a
+ * pending main-thread wait without changing its timeout or adding a timer. */
+static HANDLE renderer_main;
+static unsigned int wait_serial, wait_start, wait_count, wait_handle;
+static long long wait_timeout;
+static const char *wait_kind;
+
+void init_renderer_wait_probe(void)
+{
+    static const WCHAR game[] = {'G','a','m','e','.','e','x','e',0};
+    const WCHAR *name = main_wargv[0];
+    unsigned int len = wcslen( name );
+    int i;
+
+    if (len < 8 || (len > 8 && name[len - 9] != '\\') || memcmp( name + len - 8, game, sizeof(game) )) return;
+    for (i = 1; i < main_argc; i++)
+        if (!strcmp( main_argv[i], "--type=renderer" ))
+        {
+            renderer_main = NtCurrentTeb()->ClientId.UniqueThread;
+            ERR( "GN_WAIT renderer main %p\n", renderer_main );
+            break;
+        }
+}
+
+/* Low bits: 0 idle, 1 pending, 2 reported. Only the main thread publishes, and all observed
+ * fields are scalars (no references to a caller's stack). */
+static unsigned int probe_wait( const char *kind, unsigned int count, HANDLE first, const LARGE_INTEGER *timeout )
+{
+    unsigned int serial, elapsed, n, handle;
+    long long ticks;
+    const char *op;
+
+    if (!renderer_main) return 0;
+    serial = __atomic_load_n( &wait_serial, __ATOMIC_SEQ_CST );
+    if (NtCurrentTeb()->ClientId.UniqueThread == renderer_main)
+    {
+        if (serial & 3) return 0;
+        __atomic_store_n( &wait_timeout, timeout ? timeout->QuadPart : TIMEOUT_INFINITE, __ATOMIC_SEQ_CST );
+        __atomic_store_n( &wait_kind, kind, __ATOMIC_SEQ_CST );
+        __atomic_store_n( &wait_count, count, __ATOMIC_SEQ_CST );
+        __atomic_store_n( &wait_handle, HandleToULong(first), __ATOMIC_SEQ_CST );
+        __atomic_store_n( &wait_start, NtGetTickCount(), __ATOMIC_SEQ_CST );
+        __atomic_store_n( &wait_serial, serial + 1, __ATOMIC_SEQ_CST );
+        return serial + 1;
+    }
+    if ((serial & 3) != 1) return 0;
+    elapsed = NtGetTickCount() - __atomic_load_n( &wait_start, __ATOMIC_SEQ_CST );
+    if (elapsed < 2000) return 0;
+    op = __atomic_load_n( &wait_kind, __ATOMIC_SEQ_CST );
+    n = __atomic_load_n( &wait_count, __ATOMIC_SEQ_CST );
+    handle = __atomic_load_n( &wait_handle, __ATOMIC_SEQ_CST );
+    ticks = __atomic_load_n( &wait_timeout, __ATOMIC_SEQ_CST );
+    if (__atomic_compare_exchange_n( &wait_serial, &serial, serial + 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST ))
+        ERR( "GN_WAIT main %p id %u pending %s count %u first %#x timeout %lld age %u ms\n",
+             renderer_main, serial, op, n, handle, ticks, elapsed );
+    return 0;
+}
+
+static NTSTATUS finish_wait( unsigned int serial, NTSTATUS status )
+{
+    if (serial)
+    {
+        if (__atomic_exchange_n( &wait_serial, serial + 3, __ATOMIC_SEQ_CST ) == serial + 1)
+            ERR( "GN_WAIT id %u returned %#x\n", serial, (unsigned int)status );
+    }
+    return status;
+}
+
+static NTSTATUS wait_multiple_impl( DWORD count, const HANDLE *handles, WAIT_TYPE type,
                                           BOOLEAN alertable, const LARGE_INTEGER *timeout )
 {
     union select_op select_op;
@@ -2373,7 +2438,7 @@ NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WA
 /******************************************************************
  *		NtWaitForSingleObject (NTDLL.@)
  */
-NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
+static NTSTATUS wait_single_impl( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
 {
     union select_op select_op;
     UINT flags = SELECT_INTERRUPTIBLE;
@@ -2395,6 +2460,20 @@ NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const L
     return ret;
 }
 
+
+NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WAIT_TYPE type,
+                                          BOOLEAN alertable, const LARGE_INTEGER *timeout )
+{
+    unsigned int serial = probe_wait( type == WaitAll ? "all" : "any", count,
+                                      renderer_main && count && count <= MAXIMUM_WAIT_OBJECTS ? handles[0] : NULL, timeout );
+    return finish_wait( serial, wait_multiple_impl( count, handles, type, alertable, timeout ) );
+}
+
+NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
+{
+    unsigned int serial = probe_wait( "single", 1, handle, timeout );
+    return finish_wait( serial, wait_single_impl( handle, alertable, timeout ) );
+}
 
 /******************************************************************
  *		NtSignalAndWaitForSingleObject (NTDLL.@)
@@ -3631,7 +3710,7 @@ static LONGLONG update_timeout( ULONGLONG end )
 /***********************************************************************
  *             NtWaitForAlertByThreadId (NTDLL.@)
  */
-NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEGER *timeout )
+static NTSTATUS wait_alert_impl( const void *address, const LARGE_INTEGER *timeout )
 {
     union tid_alert_entry *entry = get_tid_alert_entry( NtCurrentTeb()->ClientId.UniqueThread );
     BOOL waited = FALSE;
@@ -3728,6 +3807,12 @@ NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEG
 #endif
 }
 
+
+NTSTATUS WINAPI NtWaitForAlertByThreadId( const void *address, const LARGE_INTEGER *timeout )
+{
+    unsigned int serial = probe_wait( "thread-alert", 0, NULL, timeout );
+    return finish_wait( serial, wait_alert_impl( address, timeout ) );
+}
 
 /***********************************************************************
  *           NtCreateTransaction (NTDLL.@)
