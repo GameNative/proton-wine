@@ -410,6 +410,10 @@ do
       # unless the WINE_HYBRID_X64_* variables are set
       "arm64ec/server_hybrid_x64_clients.patch"
       "arm64ec/dlls_ntdll_unix_process_c_hybrid_spawn.patch"
+
+      # a name that misses the exact-case lookup on a case-folding volume (MediaProvider over
+      # exFAT/FAT) is absent; no case walk or 8.3 probe; active when the launcher sets WINE_FS_CASE_INSENSITIVE=1
+      "common/dlls_ntdll_unix_file_c_case_insensitive.patch"
     )
 
     for patch in "${PATCHES[@]}"; do
