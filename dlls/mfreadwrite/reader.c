@@ -2808,6 +2808,8 @@ static HRESULT create_source_reader_from_source(IMFMediaSource *source, IMFAttri
 
     if (attributes)
     {
+        UINT32 bind_flags;
+
         object->attributes = attributes;
         IMFAttributes_AddRef(object->attributes);
 
@@ -2818,8 +2820,10 @@ static HRESULT create_source_reader_from_source(IMFMediaSource *source, IMFAttri
 
         /* Silksong opens video frames on a second D3D11 device. Keep samples in
          * system memory because WineD3D cannot export the shared texture handle. */
-        if ((sgi = getenv("SteamGameId")) && !strcmp(sgi, "1030300") &&
-                object->first_video_stream_index != MF_SOURCE_READER_INVALID_STREAM_INDEX)
+        if ((sgi = getenv("SteamGameId")) && !strcmp(sgi, "1030300")
+                && object->first_video_stream_index != MF_SOURCE_READER_INVALID_STREAM_INDEX
+                && SUCCEEDED(IMFAttributes_GetUINT32(attributes, &MF_SOURCE_READER_D3D11_BIND_FLAGS, &bind_flags))
+                && bind_flags == 0x8 /* D3D11_BIND_SHADER_RESOURCE */)
             WARN("Silksong: using system memory for video samples.\n");
         else
             IMFAttributes_GetUnknown(attributes, &MF_SOURCE_READER_D3D_MANAGER, &IID_IUnknown, (void **)&object->device_manager);
