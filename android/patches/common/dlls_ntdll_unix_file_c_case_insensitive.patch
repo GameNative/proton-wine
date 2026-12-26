@@ -1,0 +1,51 @@
+ntdll: a name absent from a case-folding volume is not searched case-insensitively
+
+MediaProvider serves /storage/<uuid> from a FUSE mount over exFAT/FAT: the
+kernel lookup folds case and the volume has no 8.3 short names, so a name that
+fails the exact-case fstatat in find_file_in_dir() is absent. Wine does not
+know that (get_dir_case_sensitivity() recognises only EXT4_CASEFOLD_FL and
+.ciopfs), so every miss, 8.3 probes included, opened the directory, fdopendir'd
+it and walked the whole listing: ~5-10 ms per listing of the RE4 directory on
+a Retroid Pocket Nova, dozens per second on the main thread.
+
+The launcher probes the game volume and sets WINE_FS_CASE_INSENSITIVE=1 only when
+the volume folds case, so with it set return STATUS_OBJECT_NAME_NOT_FOUND right
+after the exact-case lookup.
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 964752cbc81..5ee0cd474d8 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -3025,6 +3025,24 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
+ }
+ 
+ 
++/* MediaProvider serves /storage/<uuid> from a FUSE mount over exFAT/FAT: the
++ * kernel lookup folds case and the volume has no 8.3 short names, so a name
++ * that misses the exact-case lookup is absent. Wine does not know that
++ * (get_dir_case_sensitivity() recognises only EXT4_CASEFOLD_FL and .ciopfs).
++ * The launcher probes the game volume and sets WINE_FS_CASE_INSENSITIVE=1 only
++ * when it folds case; then skip the directory walk. */
++static BOOL volume_folds_case(void)
++{
++    static int enabled = -1;
++
++    if (enabled == -1)
++    {
++        const char *env = getenv( "WINE_FS_CASE_INSENSITIVE" );
++        enabled = env && env[0] == '1';
++    }
++    return enabled;
++}
++
+ /***********************************************************************
+  *           find_file_in_dir
+  *
+@@ -3052,6 +3070,7 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
+         if (!fstatat( root_fd, unix_name, &st, 0 )) return STATUS_SUCCESS;
+     }
+     if (check_case) goto not_found;  /* we want an exact match */
++    if (volume_folds_case()) goto not_found;
+ 
+     if (pos > 1) unix_name[pos - 1] = 0;
+     else unix_name[1] = 0;  /* keep the initial slash */
