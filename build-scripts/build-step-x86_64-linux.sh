@@ -59,6 +59,10 @@ PATCHES=(
   "common/dlls_ntdll_unix_unix_private_h.patch"
   "x86_64-linux/ntdll_userspace_ntsync.patch"
   "x86_64-linux/ntdll_dup_handle_in_source_process.patch"
+
+  # a name that misses the exact-case lookup on a case-folding volume (MediaProvider over
+  # exFAT/FAT) is absent; no case walk or 8.3 probe; active when the launcher sets WINE_FS_CASE_INSENSITIVE=1
+  "common/dlls_ntdll_unix_file_c_case_insensitive.patch"
 )
 
 # Every arm64ec-list patch that touches the protocol must be accounted for here, or the two
