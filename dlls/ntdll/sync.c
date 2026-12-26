@@ -168,6 +168,19 @@ static inline HANDLE get_semaphore( RTL_CRITICAL_SECTION *crit )
     return NULL;
 }
 
+static BOOL use_renderer_lock_recheck(void)
+{
+#ifndef _WIN64
+    const RTL_USER_PROCESS_PARAMETERS *params = NtCurrentTeb()->Peb->ProcessParameters;
+
+    if (params && params->ImagePathName.Buffer && params->CommandLine.Buffer &&
+        !_wcsicmp( params->ImagePathName.Buffer, L"A:\\Game.exe" ) &&
+        wcsstr( params->CommandLine.Buffer, L" --type=renderer " ))
+        return TRUE;
+#endif
+    return FALSE;
+}
+
 static inline NTSTATUS wait_semaphore( RTL_CRITICAL_SECTION *crit, int timeout )
 {
     LARGE_INTEGER time = {.QuadPart = timeout * (LONGLONG)-10000000};
@@ -177,12 +190,31 @@ static inline NTSTATUS wait_semaphore( RTL_CRITICAL_SECTION *crit, int timeout )
     else
     {
         LONG *lock = (LONG *)&crit->LockSemaphore;
+        int remaining = 1;
+
+        /* A released section can sit idle until the five-second retry.
+         * Recheck the handoff word periodically, keeping the timeout budget
+         * and requiring the same atomic acquisition as a normal wake. */
+        if (use_renderer_lock_recheck())
+        {
+            time.QuadPart = -50 * 10000;
+            remaining = timeout * 20;
+        }
         while (!InterlockedCompareExchange( lock, 0, 1 ))
         {
             static const LONG zero;
             /* this may wait longer than specified in case of multiple wake-ups */
             if (RtlWaitOnAddress( lock, &zero, sizeof(LONG), &time ) == STATUS_TIMEOUT)
-                return STATUS_TIMEOUT;
+            {
+                if (!--remaining) return STATUS_TIMEOUT;
+                if (InterlockedCompareExchange( lock, 0, 1 ) == 1)
+                {
+                    static LONG reported;
+                    if (InterlockedIncrement( &reported ) <= 8)
+                        ERR( "GN_RECHECK acquired section %p after timed recheck\n", crit );
+                    return STATUS_WAIT_0;
+                }
+            }
         }
         return STATUS_WAIT_0;
     }
