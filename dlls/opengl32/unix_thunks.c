@@ -3146,7 +3146,8 @@ static NTSTATUS gl_glTexSubImage2D( void *args )
     struct glTexSubImage2D_params *params = args;
     const struct opengl_funcs *funcs = params->teb->glTable;
     if (!funcs->p_glTexSubImage2D) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glTexSubImage2D( params->target, params->level, params->xoffset, params->yoffset, params->width, params->height, params->format, params->type, params->pixels );
+    if (!arkanoid_glTexSubImage2D( funcs, params ))
+        funcs->p_glTexSubImage2D( params->target, params->level, params->xoffset, params->yoffset, params->width, params->height, params->format, params->type, params->pixels );
     set_context_attribute( params->teb, -1 /* unsupported */, NULL, 0 );
     return STATUS_SUCCESS;
 }
@@ -24022,7 +24023,8 @@ static NTSTATUS ext_glTexStorage2D( void *args )
     struct glTexStorage2D_params *params = args;
     const struct opengl_funcs *funcs = params->teb->glTable;
     if (!funcs->p_glTexStorage2D) return STATUS_NOT_IMPLEMENTED;
-    funcs->p_glTexStorage2D( params->target, params->levels, params->internalformat, params->width, params->height );
+    if (!arkanoid_glTexStorage2D( funcs, params ))
+        funcs->p_glTexStorage2D( params->target, params->levels, params->internalformat, params->width, params->height );
     set_context_attribute( params->teb, -1 /* unsupported */, NULL, 0 );
     return STATUS_SUCCESS;
 }

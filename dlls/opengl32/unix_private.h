@@ -83,6 +83,10 @@ extern NTSTATUS return_wow64_string( const void *str, PTR32 *wow64_str );
 #endif
 
 extern pthread_mutex_t wgl_lock;
+struct glTexStorage2D_params;
+struct glTexSubImage2D_params;
+extern BOOL arkanoid_glTexStorage2D( const struct opengl_funcs *, const struct glTexStorage2D_params * );
+extern BOOL arkanoid_glTexSubImage2D( const struct opengl_funcs *, const struct glTexSubImage2D_params * );
 
 extern NTSTATUS process_attach( void *args );
 extern NTSTATUS thread_attach( void *args );

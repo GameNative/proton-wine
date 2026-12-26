@@ -58,6 +58,73 @@ static BOOL is_wow64(void)
 
 static void pop_default_fbo_buffers( TEB *teb );
 
+/* Arkanoid uses normalized coordinates and uploads each atlas in a single call.
+ * Match only the oversized atlases on implementations with an 8K limit. */
+static BOOL arkanoid_atlas( const struct opengl_funcs *gl, GLenum target, GLsizei w, GLsizei h )
+{
+    const WCHAR *name, *sep;
+    GLint limit = 0;
+
+    if (target != GL_TEXTURE_2D || w != 16384 || (h != 8192 && h != 16384)) return FALSE;
+    name = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
+    if ((sep = wcsrchr( name, '/' ))) name = sep + 1;
+    if ((sep = wcsrchr( name, '\\' ))) name = sep + 1;
+    if (wcsicmp( name, L"Arkanoid-EternalBattle.exe" )) return FALSE;
+    gl->p_glGetIntegerv( GL_MAX_TEXTURE_SIZE, &limit );
+    return limit == 8192;
+}
+
+BOOL arkanoid_glTexStorage2D( const struct opengl_funcs *gl, const struct glTexStorage2D_params *p )
+{
+    if (p->levels != 1 || p->internalformat != GL_RGBA8 ||
+        !arkanoid_atlas( gl, p->target, p->width, p->height )) return FALSE;
+    MESSAGE( "Arkanoid atlas: allocating %dx%d for %dx%d.\n", p->width / 2, p->height / 2, p->width, p->height );
+    gl->p_glTexStorage2D( p->target, 1, GL_RGBA8, p->width / 2, p->height / 2 );
+    return TRUE;
+}
+
+BOOL arkanoid_glTexSubImage2D( const struct opengl_funcs *gl, const struct glTexSubImage2D_params *p )
+{
+    static const GLenum unpack[] = {GL_PIXEL_UNPACK_BUFFER_BINDING, GL_UNPACK_ROW_LENGTH,
+                                    GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS};
+    const GLubyte *src = p->pixels;
+    GLubyte *strip;
+    GLint value = 0;
+    unsigned int i, y, row, x, c;
+    enum { rows = 32 };
+
+    if (p->level || p->xoffset || p->yoffset || !src || p->format != GL_RGBA || p->type != GL_UNSIGNED_BYTE ||
+        !arkanoid_atlas( gl, p->target, p->width, p->height )) return FALSE;
+    for (i = 0; i < ARRAY_SIZE(unpack); ++i)
+    {
+        gl->p_glGetIntegerv( unpack[i], &value );
+        if (value) return FALSE;
+    }
+    gl->p_glGetTexLevelParameteriv( p->target, 0, GL_TEXTURE_WIDTH, &value );
+    if (value != p->width / 2) return FALSE;
+    gl->p_glGetTexLevelParameteriv( p->target, 0, GL_TEXTURE_HEIGHT, &value );
+    if (value != p->height / 2) return FALSE;
+
+    /* Both output heights are multiples of rows. Keep scratch space at 1 MiB. */
+    if (!(strip = malloc( rows * (p->width / 2) * 4 ))) return FALSE;
+    for (y = 0; y < p->height / 2; y += rows)
+    {
+        for (row = 0; row < rows; ++row)
+        {
+            const GLubyte *a = src + (y + row) * 2 * p->width * 4;
+            const GLubyte *b = a + p->width * 4;
+            GLubyte *dst = strip + row * (p->width / 2) * 4;
+            for (x = 0; x < p->width / 2; ++x, a += 8, b += 8, dst += 4)
+                for (c = 0; c < 4; ++c)
+                    dst[c] = (a[c] + a[c + 4] + b[c] + b[c + 4] + 2) / 4;
+        }
+        gl->p_glTexSubImage2D( p->target, 0, 0, y, p->width / 2, rows, p->format, p->type, strip );
+    }
+    free( strip );
+    MESSAGE( "Arkanoid atlas: submitted %dx%d.\n", p->width / 2, p->height / 2 );
+    return TRUE;
+}
+
 static UINT64 call_gl_debug_message_callback;
 pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
 
