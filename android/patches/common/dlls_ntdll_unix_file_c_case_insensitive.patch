@@ -8,15 +8,18 @@ know that (get_dir_case_sensitivity() recognises only EXT4_CASEFOLD_FL and
 it and walked the whole listing: ~5-10 ms per listing of the RE4 directory on
 a Retroid Pocket Nova, dozens per second on the main thread.
 
-The launcher probes the game volume and sets WINE_FS_CASE_INSENSITIVE=1 only when
-the volume folds case, so with it set return STATUS_OBJECT_NAME_NOT_FOUND right
-after the exact-case lookup.
+The launcher sets WINE_FS_CASE_INSENSITIVE to a path on the game volume when it
+folds case (its prefix and wine's own DLLs live on a case-sensitive ext4/f2fs
+volume, where the shortcut would hide builtin DLLs: the on-disk names are
+lowercase while PE imports ask for SHELL32.dll etc). The shortcut therefore
+compares the device of the directory being searched with the device of that
+path, and only skips the walk on the case-folding volume itself.
 
 diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
-index 964752cbc81..5ee0cd474d8 100644
+index 964752cbc81..7c9c3955f6c 100644
 --- a/dlls/ntdll/unix/file.c
 +++ b/dlls/ntdll/unix/file.c
-@@ -3025,6 +3025,24 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
+@@ -3025,6 +3025,30 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
  }
  
  
@@ -24,28 +27,34 @@ index 964752cbc81..5ee0cd474d8 100644
 + * kernel lookup folds case and the volume has no 8.3 short names, so a name
 + * that misses the exact-case lookup is absent. Wine does not know that
 + * (get_dir_case_sensitivity() recognises only EXT4_CASEFOLD_FL and .ciopfs).
-+ * The launcher probes the game volume and sets WINE_FS_CASE_INSENSITIVE=1 only
-+ * when it folds case; then skip the directory walk. */
-+static BOOL volume_folds_case(void)
++ * The launcher sets WINE_FS_CASE_INSENSITIVE to a path on that volume when it
++ * folds case (the prefix lives on a case-sensitive ext4/f2fs volume, so the
++ * shortcut is limited to directories on the same device). */
++static BOOL dir_folds_case( int root_fd )
 +{
-+    static int enabled = -1;
++    static int dev_known;
++    static dev_t fold_dev;
++    struct stat st;
 +
-+    if (enabled == -1)
++    if (!dev_known)
 +    {
-+        const char *env = getenv( "WINE_FS_CASE_INSENSITIVE" );
-+        enabled = env && env[0] == '1';
++        const char *path = getenv( "WINE_FS_CASE_INSENSITIVE" );
++        if (path && path[0] == '/' && !stat( path, &st ) && st.st_dev) fold_dev = st.st_dev;
++        dev_known = 1;
 +    }
-+    return enabled;
++    if (!fold_dev) return FALSE;
++    if (fstat( root_fd, &st )) return FALSE;
++    return st.st_dev == fold_dev;
 +}
 +
  /***********************************************************************
   *           find_file_in_dir
   *
-@@ -3052,6 +3070,7 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
+@@ -3052,6 +3076,7 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
          if (!fstatat( root_fd, unix_name, &st, 0 )) return STATUS_SUCCESS;
      }
      if (check_case) goto not_found;  /* we want an exact match */
-+    if (volume_folds_case()) goto not_found;
++    if (dir_folds_case( root_fd )) goto not_found;
  
      if (pos > 1) unix_name[pos - 1] = 0;
      else unix_name[1] = 0;  /* keep the initial slash */
