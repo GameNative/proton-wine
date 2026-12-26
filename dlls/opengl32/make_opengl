@@ -218,6 +218,8 @@ my %manual_unix_thunks =
      "glNamedFramebufferReadBuffer" => 1,
      "glReadBuffer" => 1,
      "glReadPixels" => 1,
+     "glTexStorage2D" => 1,
+     "glTexSubImage2D" => 1,
      "glViewport" => 1,
      "wglGetProcAddress" => 1,
      "wglSwapBuffers" => 1,
@@ -469,7 +471,7 @@ sub generate_unix_thunk($$$$)
     my $manual_wow64_wrapper = $is_wow64 && defined $manual_wow64_wrappers{$name};
     my $need_wrap = $manual_wow64_wrapper || needs_wrapper( $name, $func );
     my $need_lock = $func_ret =~ /HGLRC|HPBUFFERARB/;
-    my $need_funcs = !$need_wrap || ($prefix eq "ext" && $name !~ /^wgl/);
+    my $need_funcs = !$need_wrap || $name eq "glTexSubImage2D" || ($prefix eq "ext" && $name !~ /^wgl/);
     my $teb = $is_wow64 ? "teb" : "params->teb";
     my $ret_stat = "return STATUS_SUCCESS;";
     my $invalidation = "";
