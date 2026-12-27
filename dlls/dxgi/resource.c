@@ -385,6 +385,15 @@ static HRESULT STDMETHODCALLTYPE dxgi_resource_GetDevice(IDXGIResource1 *iface, 
 /* IDXGIResource methods */
 static HRESULT STDMETHODCALLTYPE dxgi_resource_GetSharedHandle(IDXGIResource1 *iface, HANDLE *shared_handle)
 {
+    struct dxgi_resource *resource = impl_from_IDXGIResource1(iface);
+
+    if (resource->video_frame)
+    {
+        if (!shared_handle) return E_INVALIDARG;
+        *shared_handle = resource->video_frame;
+        return S_OK;
+    }
+
     FIXME("iface %p, shared_handle %p stub!\n", iface, shared_handle);
 
     return E_NOTIMPL;

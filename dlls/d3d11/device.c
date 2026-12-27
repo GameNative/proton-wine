@@ -4596,9 +4596,64 @@ static HRESULT STDMETHODCALLTYPE d3d11_device_CreateDeferredContext(ID3D11Device
 static HRESULT STDMETHODCALLTYPE d3d11_device_OpenSharedResource(ID3D11Device5 *iface, HANDLE resource, REFIID iid,
         void **out)
 {
-    FIXME("iface %p, resource %p, iid %s, out %p stub!\n", iface, resource, debugstr_guid(iid), out);
+    ID3D11Texture2D *source, *staging, *copy;
+    D3D11_MAPPED_SUBRESOURCE map;
+    D3D11_SUBRESOURCE_DATA data;
+    ID3D11DeviceContext *context;
+    D3D11_TEXTURE2D_DESC desc;
+    ID3D11Device *device;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    /* Unity opens each converted frame on its render device. GL objects
+     * cannot cross these devices, so snapshot the current pixels at open. */
+    if (!(source = d3d_get_video_frame(resource)))
+    {
+        FIXME("iface %p, resource %p, iid %s, out %p stub!\n", iface, resource, debugstr_guid(iid), out);
+        return E_NOTIMPL;
+    }
+    if (!out)
+    {
+        ID3D11Texture2D_Release(source);
+        return E_INVALIDARG;
+    }
+    *out = NULL;
+    ID3D11Texture2D_GetDevice(source, &device);
+    ID3D11Texture2D_GetDesc(source, &desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = desc.MiscFlags = 0;
+    if (SUCCEEDED(hr = ID3D11Device_CreateTexture2D(device, &desc, NULL, &staging)))
+    {
+        ID3D11Device_GetImmediateContext(device, &context);
+        ID3D11DeviceContext_CopyResource(context, (ID3D11Resource *)staging, (ID3D11Resource *)source);
+        if (SUCCEEDED(hr = ID3D11DeviceContext_Map(context, (ID3D11Resource *)staging, 0, D3D11_MAP_READ, 0, &map)))
+        {
+            data.pSysMem = map.pData;
+            data.SysMemPitch = map.RowPitch;
+            data.SysMemSlicePitch = map.DepthPitch;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags = 0;
+            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (SUCCEEDED(hr = ID3D11Device5_CreateTexture2D(iface, &desc, &data, &copy)))
+            {
+                hr = ID3D11Texture2D_QueryInterface(copy, iid, out);
+                ID3D11Texture2D_Release(copy);
+            }
+            ID3D11DeviceContext_Unmap(context, (ID3D11Resource *)staging, 0);
+        }
+        ID3D11DeviceContext_Release(context);
+        ID3D11Texture2D_Release(staging);
+    }
+    ID3D11Device_Release(device);
+    ID3D11Texture2D_Release(source);
+    if (FAILED(hr)) WARN("Video frame import failed, hr %#lx.\n", hr);
+    else
+    {
+        static LONG reported;
+        if (!InterlockedExchange(&reported, 1))
+            FIXME("Imported first Unity video frame %ux%u format %u.\n", desc.Width, desc.Height, desc.Format);
+    }
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_device_CheckFormatSupport(ID3D11Device5 *iface, DXGI_FORMAT format,

@@ -2043,7 +2043,14 @@ static HRESULT source_reader_create_transform(struct source_reader *reader, BOOL
 
                 if (reader->flags & SOURCE_READER_DXGI_DEVICE_MANAGER)
                 {
-                    if (SUCCEEDED(IMFAttributes_GetUINT32(attributes, &MF_SA_D3D11_AWARE, &d3d_aware)) && d3d_aware)
+                    /* WineD3D GL cannot back the intermediate NV12 planes. Keep the
+                     * decoder in memory, but give the RGB processor its DXGI manager. */
+                    if (!(decoder && allow_processor && IsEqualGUID(&category, &MFT_CATEGORY_VIDEO_DECODER)
+                            && (IsEqualGUID(&out_type.guidSubtype, &MFVideoFormat_RGB32)
+                            || IsEqualGUID(&out_type.guidSubtype, &MFVideoFormat_ARGB32)
+                            || IsEqualGUID(&out_type.guidSubtype, &MFVideoFormat_ABGR32))
+                            && GetModuleHandleW(L"Mokoko X.exe") == GetModuleHandleW(NULL) && GetModuleHandleW(L"wined3d.dll"))
+                            && SUCCEEDED(IMFAttributes_GetUINT32(attributes, &MF_SA_D3D11_AWARE, &d3d_aware)) && d3d_aware)
                         IMFTransform_ProcessMessage(transform, MFT_MESSAGE_SET_D3D_MANAGER, (ULONG_PTR)reader->device_manager);
                 }
                 else if (reader->flags & SOURCE_READER_D3D9_DEVICE_MANAGER)
