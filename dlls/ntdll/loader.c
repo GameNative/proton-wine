@@ -4692,6 +4692,11 @@ void loader_init( CONTEXT *context, void **entry )
             InitializeListHead( &hash_table[i] );
 
         init_user_process_params();
+        if (peb->ProcessParameters->ImagePathName.Buffer)
+        {
+            const WCHAR *path = peb->ProcessParameters->ImagePathName.Buffer, *name = wcsrchr( path, 0x5c );
+            verify_process_subheap = !_wcsicmp( name ? name + 1 : path, L"Goblin Cleanup.exe" );
+        }
         load_global_options();
         version_init();
         open_known_dll_ntdir();

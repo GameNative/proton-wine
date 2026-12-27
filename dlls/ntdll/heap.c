@@ -337,6 +337,7 @@ BOOL heap_zero_hack = FALSE;
 BOOL heap_top_down_hack = FALSE;
 
 static struct heap *process_heap;  /* main process heap */
+BOOL verify_process_subheap = FALSE;
 
 static NTSTATUS heap_free_block_lfh( struct heap *heap, ULONG flags, struct block *block );
 
@@ -1403,9 +1404,29 @@ static inline struct block *unsafe_block_from_ptr( struct heap *heap, ULONG flag
         err = "invalid base offset";
     else if (block_get_type( block ) == BLOCK_TYPE_USED)
     {
-        const char *base = subheap_base( subheap ), *commit_end = subheap_commit_end( subheap );
+        BOOL verify = verify_process_subheap && heap == process_heap && subheap != &heap->subheap;
+        const char *base, *commit_end;
+
+        /* A stale base_offset can point into an unmapped region. Check the
+         * registered owner before reading any fields from the candidate. */
+        if (verify)
+        {
+            SUBHEAP *owner;
+            heap_lock( heap, flags );
+            owner = find_subheap( heap, block, FALSE );
+            if (owner != subheap)
+            {
+                heap_unlock( heap, flags );
+                ERR( "Rejected inconsistent subheap: block %p, candidate %p, owner %p\n",
+                     block, subheap, owner );
+                return NULL;
+            }
+        }
+        base = subheap_base( subheap );
+        commit_end = subheap_commit_end( subheap );
         if (subheap->user_value != heap) err = "mismatching heap";
         else if (!contains( base, commit_end - base, block, block_get_size( block ) )) err = "invalid block size";
+        if (verify) heap_unlock( heap, flags );
     }
     else if (block_get_type( block ) == BLOCK_TYPE_LARGE)
     {
