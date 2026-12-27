@@ -2708,6 +2708,18 @@ static DWORD reader_get_first_stream_index(IMFPresentationDescriptor *descriptor
     return MF_SOURCE_READER_INVALID_STREAM_INDEX;
 }
 
+static BOOL needs_system_memory_video(void)
+{
+    WCHAR path[MAX_PATH];
+    DWORD length = GetModuleFileNameW(NULL, path, ARRAY_SIZE(path));
+    const WCHAR *name;
+
+    if (!length || length >= ARRAY_SIZE(path))
+        return FALSE;
+    name = wcsrchr(path, L'\\');
+    return !wcsicmp(name ? name + 1 : path, L"Mokoko X.exe");
+}
+
 static HRESULT create_source_reader_from_source(IMFMediaSource *source, IMFAttributes *attributes,
         BOOL shutdown_on_release, REFIID riid, void **out)
 {
@@ -2822,13 +2834,20 @@ static HRESULT create_source_reader_from_source(IMFMediaSource *source, IMFAttri
             IUnknown *unk = NULL;
 
             if (SUCCEEDED(IUnknown_QueryInterface(object->device_manager, &IID_IMFDXGIDeviceManager, (void **)&unk)))
-                object->flags |= SOURCE_READER_DXGI_DEVICE_MANAGER;
+            {
+                /* Unity cannot import video textures across WineD3D devices. */
+                if (!needs_system_memory_video())
+                    object->flags |= SOURCE_READER_DXGI_DEVICE_MANAGER;
+                else
+                    TRACE("Using system-memory video samples for Mokoko X.\n");
+            }
             else if (SUCCEEDED(IUnknown_QueryInterface(object->device_manager, &IID_IDirect3DDeviceManager9, (void **)&unk)))
                 object->flags |= SOURCE_READER_D3D9_DEVICE_MANAGER;
 
             if (!(object->flags & (SOURCE_READER_HAS_DEVICE_MANAGER)))
             {
-                WARN("Unknown device manager.\n");
+                if (!unk)
+                    WARN("Unknown device manager.\n");
                 IUnknown_Release(object->device_manager);
                 object->device_manager = NULL;
             }
