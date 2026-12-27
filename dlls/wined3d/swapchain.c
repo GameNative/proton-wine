@@ -904,6 +904,7 @@ static HRESULT wined3d_swapchain_vk_create_vulkan_swapchain(struct wined3d_swapc
     VkSurfaceCapabilitiesKHR surface_caps;
     struct wined3d_adapter_vk *adapter_vk;
     VkPresentModeKHR vk_present_mode;
+    VkCompositeAlphaFlagBitsKHR composite_alpha;
     VkSwapchainKHR vk_swapchain;
     VkImageUsageFlags usage;
     VkSurfaceKHR vk_surface;
@@ -983,7 +984,11 @@ static HRESULT wined3d_swapchain_vk_create_vulkan_swapchain(struct wined3d_swapc
     if (!(usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT))
         WARN("Transfer not supported for swapchain images.\n");
 
-    if (!(surface_caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR))
+    if (surface_caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+        composite_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    else if (surface_caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR)
+        composite_alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+    else
     {
         FIXME("Unsupported alpha mode, %#x.\n", surface_caps.supportedCompositeAlpha);
         goto fail;
@@ -1013,7 +1018,7 @@ static HRESULT wined3d_swapchain_vk_create_vulkan_swapchain(struct wined3d_swapc
     vk_swapchain_desc.queueFamilyIndexCount = 0;
     vk_swapchain_desc.pQueueFamilyIndices = NULL;
     vk_swapchain_desc.preTransform = surface_caps.currentTransform;
-    vk_swapchain_desc.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    vk_swapchain_desc.compositeAlpha = composite_alpha;
     vk_swapchain_desc.presentMode = vk_present_mode;
     vk_swapchain_desc.clipped = VK_TRUE;
     vk_swapchain_desc.oldSwapchain = VK_NULL_HANDLE;

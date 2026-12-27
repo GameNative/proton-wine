@@ -472,6 +472,13 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
         }
     }
 
+    /* Use the Vulkan swapchain path for the Glimmith compatibility build. */
+    if (wined3d_get_app_name(buffer, ARRAY_SIZE(buffer)) && !stricmp(buffer, "Geri-Win64-Shipping.exe"))
+    {
+        ERR_(winediag)("Using the Vulkan renderer for Glimmith.\n");
+        wined3d_settings.renderer = WINED3D_RENDERER_VULKAN;
+    }
+
     if (appkey) RegCloseKey( appkey );
     if (hkey) RegCloseKey( hkey );
 
