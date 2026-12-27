@@ -3580,7 +3580,8 @@ static unsigned int get_mapping_info( HANDLE handle, ACCESS_MASK access, unsigne
  * Map a view for a PE image at an appropriate address.
  */
 static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_info *image_info, SIZE_T size,
-                                ULONG_PTR limit_low, ULONG_PTR limit_high, ULONG alloc_type )
+                                ULONG_PTR limit_low, ULONG_PTR limit_high, ULONG alloc_type,
+                                const UNICODE_STRING *nt_name )
 {
     unsigned int vprot = SEC_IMAGE | SEC_FILE | VPROT_COMMITTED | VPROT_READ | VPROT_EXEC | VPROT_WRITECOPY;
     void *base;
@@ -3591,6 +3592,33 @@ static NTSTATUS map_image_view( struct file_view **view_ret, struct pe_image_inf
 
     limit_low = max( limit_low, (ULONG_PTR)address_space_start );  /* make sure the DOS area remains free */
     if (!limit_high) limit_high = (ULONG_PTR)user_space_limit;
+
+#ifdef __aarch64__
+    /* Spider-Man's steam_api64 retains preferred-base TLS pointers after rebasing.
+     * Try that base first, keeping the normal dynamic mapping on conflict. */
+    if (top_down && image_info->machine == IMAGE_FILE_MACHINE_AMD64 && image_info->base &&
+        image_info->map_addr && image_info->map_addr != image_info->base &&
+        !(alloc_type & MEM_REPLACE_PLACEHOLDER) && nt_name && peb && peb->ProcessParameters)
+    {
+        static const WCHAR dll[] = {'\\','s','t','e','a','m','_','a','p','i','6','4','.','d','l','l'};
+        static const WCHAR exe[] = {'\\','S','p','i','d','e','r','-','M','a','n','.','e','x','e'};
+        const UNICODE_STRING *path = &peb->ProcessParameters->ImagePathName;
+
+        if (nt_name->Length >= sizeof(dll) && path->Length >= sizeof(exe) &&
+            !wcsnicmp( nt_name->Buffer + (nt_name->Length - sizeof(dll)) / sizeof(WCHAR), dll, ARRAY_SIZE(dll) ) &&
+            !wcsnicmp( path->Buffer + (path->Length - sizeof(exe)) / sizeof(WCHAR), exe, ARRAY_SIZE(exe) ))
+        {
+            base = wine_server_get_ptr( image_info->base );
+            status = map_view( view_ret, base, size, alloc_type, vprot, limit_low, limit_high, 0 );
+            if (!status)
+            {
+                image_info->map_addr = image_info->base;
+                TRACE_(module)( "using preferred base %p for %s\n", base, debugstr_us(nt_name) );
+                return status;
+            }
+        }
+    }
+#endif
 
     /* first try the specified base */
 
@@ -3678,7 +3706,7 @@ static NTSTATUS virtual_map_image( HANDLE mapping, void **addr_ptr, SIZE_T *size
 
     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
 
-    status = map_image_view( &view, image_info, size, limit_low, limit_high, alloc_type );
+    status = map_image_view( &view, image_info, size, limit_low, limit_high, alloc_type, nt_name );
     if (status) goto done;
 
     status = map_image_into_view( view, nt_name, unix_fd, image_info, machine, shared_fd, needs_close );
