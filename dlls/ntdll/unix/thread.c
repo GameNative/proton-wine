@@ -1637,6 +1637,9 @@ NTSTATUS WINAPI NtRaiseException( EXCEPTION_RECORD *rec, CONTEXT *context, BOOL 
         ERR_(seh)("Unhandled exception code %x flags %x addr %p\n",
                   rec->ExceptionCode, rec->ExceptionFlags, rec->ExceptionAddress );
 
+    if (rec->ExceptionCode == STATUS_STACK_BUFFER_OVERRUN && rec->NumberParameters)
+        ERR_(seh)("Fast-fail reason %u at %p\n", (unsigned int)rec->ExceptionInformation[0], rec->ExceptionAddress );
+
     NtTerminateProcess( NtCurrentProcess(), rec->ExceptionCode );
     return STATUS_SUCCESS;
 }

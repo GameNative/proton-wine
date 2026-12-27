@@ -284,9 +284,23 @@ void WINAPI DECLSPEC_HOTPATCH GetSystemInfo( SYSTEM_INFO *si )
  */
 BOOL WINAPI DECLSPEC_HOTPATCH GetSystemFileCacheSize( SIZE_T *mincache, SIZE_T *maxcache, DWORD *flags )
 {
-    FIXME( "stub: %p %p %p\n", mincache, maxcache, flags );
-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
-    return FALSE;
+    SYSTEM_CACHE_INFORMATION cache;
+    SYSTEM_BASIC_INFORMATION basic;
+
+    if (!mincache || !maxcache || !flags)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    if (!set_ntstatus( NtQuerySystemInformation( SystemFileCacheInformation, &cache, sizeof(cache), NULL )) ||
+        !set_ntstatus( NtQuerySystemInformation( SystemBasicInformation, &basic, sizeof(basic), NULL )))
+        return FALSE;
+
+    *mincache = cache.MinimumWorkingSet * basic.PageSize;
+    *maxcache = cache.MaximumWorkingSet * basic.PageSize;
+    *flags = cache.Flags & (QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE);
+    TRACE( "minimum %Iu maximum %Iu flags %#lx\n", *mincache, *maxcache, *flags );
+    return TRUE;
 }
 
 
