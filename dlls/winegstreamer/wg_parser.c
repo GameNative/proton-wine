@@ -85,6 +85,7 @@ struct wg_parser
 
     pthread_cond_t init_cond;
     bool output_compressed;
+    bool copy_h264_frames;
     bool no_more_pads, has_duration, error;
     bool err_on, warn_on;
 
@@ -685,6 +686,18 @@ static void set_dav1d_n_threads(GstElement *element)
         GST_DEBUG("%s found, setting n-threads to 1.", name);
         g_object_set(element, "n-threads", G_GINT64_CONSTANT(1), NULL);
 #endif
+    }
+}
+
+static void configure_h264_decoder(GstBin *bin, GstBin *sub_bin, GstElement *element, gpointer user)
+{
+    GstElementFactory *factory = gst_element_get_factory(element);
+
+    /* Copy cropped frames instead of exporting libav buffers with coded dimensions. */
+    if (factory && !strcmp(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "avdec_h264"))
+    {
+        g_object_set(element, "direct-rendering", FALSE, NULL);
+        GST_INFO_OBJECT(element, "Using copied H.264 frames");
     }
 }
 
@@ -1965,6 +1978,8 @@ static NTSTATUS wg_parser_connect(void *args)
     }
 
     parser->container = gst_bin_new(NULL);
+    if (parser->copy_h264_frames)
+        g_signal_connect(parser->container, "deep-element-added", G_CALLBACK(configure_h264_decoder), NULL);
     gst_element_set_bus(parser->container, parser->bus);
     if (parser->context)
         gst_element_set_context(parser->container, parser->context);
@@ -2253,6 +2268,7 @@ static NTSTATUS wg_parser_create(void *args)
     pthread_cond_init(&parser->read_cond, NULL);
     pthread_cond_init(&parser->read_done_cond, NULL);
     parser->output_compressed = params->output_compressed;
+    parser->copy_h264_frames = params->copy_h264_frames;
     parser->err_on = params->err_on;
     parser->warn_on = params->warn_on;
     GST_DEBUG("Created winegstreamer parser %p.", parser);

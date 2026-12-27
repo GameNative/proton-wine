@@ -167,6 +167,7 @@ wg_parser_t wg_parser_create(bool output_compressed, bool use_opengl)
     {
         .output_compressed = output_compressed,
         .use_opengl = use_opengl,
+        .copy_h264_frames = !!GetModuleHandleW(L"Trust Your Gut.exe"),
         .err_on = ERR_ON(quartz),
         .warn_on = WARN_ON(quartz),
     };
