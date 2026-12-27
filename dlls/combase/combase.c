@@ -1752,6 +1752,26 @@ HRESULT WINAPI CoCreateInstanceFromApp(REFCLSID rclsid, IUnknown *outer, DWORD c
             count, results);
 }
 
+static struct apartment *arcade_classics_wic_apartment(REFCLSID clsid, DWORD context)
+{
+    static const GUID wic_factory2 = {0x317d06e8,0x5f24,0x433d,{0xbd,0xf7,0x79,0xce,0x68,0xd8,0xab,0xc2}};
+    WCHAR path[MAX_PATH], *name;
+    struct tlsdata *data;
+    DWORD len;
+
+    if (context != CLSCTX_INPROC_SERVER || !IsEqualGUID(clsid, &wic_factory2)) return NULL;
+    len = GetModuleFileNameW(NULL, path, ARRAY_SIZE(path));
+    if (!len || len >= ARRAY_SIZE(path)) return NULL;
+    name = wcsrchr(path, '\\');
+    if (!name || wcsicmp(name + 1, L"AA_AC_ArcadeClassics.exe")) return NULL;
+
+    /* This game's image loader assumes an implicit MTA. Keep it alive until worker exit. */
+    if (FAILED(com_get_tlsdata(&data))) return NULL;
+    if (!data->implicit_mta_cookie && FAILED(apartment_increment_mta_usage(&data->implicit_mta_cookie)))
+        return NULL;
+    return apartment_get_current_or_mta();
+}
+
 static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
         COSERVERINFO *server_info, REFIID riid, void **obj)
 {
@@ -1765,7 +1785,7 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
 
     *obj = NULL;
 
-    if (!(apt = apartment_get_current_or_mta()))
+    if (!(apt = apartment_get_current_or_mta()) && !(apt = arcade_classics_wic_apartment(rclsid, clscontext)))
     {
         ERR("apartment not initialised\n");
         return CO_E_NOTINITIALIZED;
