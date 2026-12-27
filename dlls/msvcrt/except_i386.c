@@ -350,9 +350,20 @@ DWORD CDECL cxx_frame_handler( PEXCEPTION_RECORD rec, cxx_exception_frame* frame
         return ExceptionContinueSearch;
     }
 
+    if (rec->ExceptionCode == CXX_EXCEPTION)
+        WARN("C++ exception obj %Ix type %Ix frame %p descr %p trylevel %d tryblocks %u nested %p active %p\n",
+             rec->ExceptionInformation[1], rec->ExceptionInformation[2], frame, descr,
+             frame->trylevel, descr->tryblock_count, nested_frame, msvcrt_get_thread_data()->exc_record);
+
     if(rec->ExceptionCode == CXX_EXCEPTION &&
             rec->ExceptionInformation[1] == 0 && rec->ExceptionInformation[2] == 0)
     {
+        if (!msvcrt_get_thread_data()->exc_record)
+        {
+            /* like native: a rethrow with no exception being handled propagates */
+            WARN("rethrow with no active exception, frame %p descr %p\n", frame, descr);
+            return ExceptionContinueSearch;
+        }
         *rec = *msvcrt_get_thread_data()->exc_record;
         rec->ExceptionFlags &= ~EXCEPTION_UNWINDING;
         if(TRACE_ON(seh)) {

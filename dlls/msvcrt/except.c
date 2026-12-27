@@ -449,6 +449,12 @@ static DWORD cxx_frame_handler(EXCEPTION_RECORD *rec, ULONG_PTR frame,
         (!rec->ExceptionInformation[1] && !rec->ExceptionInformation[2]))
     {
         TRACE("rethrow detected.\n");
+        if (!msvcrt_get_thread_data()->exc_record)
+        {
+            /* like native: a rethrow with no exception being handled propagates */
+            WARN("rethrow with no active exception, frame %Ix descr %p\n", frame, descr);
+            return ExceptionContinueSearch;
+        }
         *rec = *msvcrt_get_thread_data()->exc_record;
     }
     if (rec->ExceptionCode == CXX_EXCEPTION)
