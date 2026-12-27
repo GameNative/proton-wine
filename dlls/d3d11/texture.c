@@ -414,7 +414,7 @@ static const struct wined3d_parent_ops d3d_texture1d_wined3d_parent_ops =
 };
 
 HRESULT d3d_device_create_dxgi_resource(IUnknown *device, struct wined3d_resource *wined3d_resource,
-        IUnknown *outer, BOOL needs_surface, IUnknown **dxgi_resource)
+        IUnknown *outer, BOOL needs_surface, const DXGI_SHARED_RESOURCE *shared, IUnknown **dxgi_resource)
 {
     IWineDXGIDevice *wine_device;
     HRESULT hr;
@@ -425,7 +425,7 @@ HRESULT d3d_device_create_dxgi_resource(IUnknown *device, struct wined3d_resourc
         return E_FAIL;
     }
 
-    hr = IWineDXGIDevice_create_resource(wine_device, wined3d_resource, 0, NULL, outer,
+    hr = IWineDXGIDevice_create_resource(wine_device, wined3d_resource, 0, shared, outer,
             needs_surface, (void **)dxgi_resource);
     IWineDXGIDevice_Release(wine_device);
     if (FAILED(hr))
@@ -491,7 +491,7 @@ HRESULT d3d_texture1d_create(struct d3d_device *device, const D3D11_TEXTURE1D_DE
     needs_surface = desc->MipLevels == 1 && desc->ArraySize == 1;
     hr = d3d_device_create_dxgi_resource((IUnknown *)&device->ID3D10Device1_iface,
             wined3d_texture_get_resource(texture->wined3d_texture), (IUnknown *)&texture->ID3D10Texture1D_iface,
-            needs_surface, &texture->dxgi_resource);
+            needs_surface, NULL, &texture->dxgi_resource);
     if (FAILED(hr))
     {
         ERR("Failed to create DXGI resource, returning %#.lx\n", hr);
@@ -510,6 +510,37 @@ HRESULT d3d_texture1d_create(struct d3d_device *device, const D3D11_TEXTURE1D_DE
 }
 
 /* ID3D11Texture2D methods */
+
+/* Local identifiers only. Do not treat a caller's handle as a pointer or
+ * resurrect a texture whose final Release is in progress. */
+static struct list video_frames = LIST_INIT(video_frames);
+static SRWLOCK video_lock = SRWLOCK_INIT;
+static LONG video_id = 0x41000000;
+
+ID3D11Texture2D *d3d_get_video_frame(HANDLE handle)
+{
+    ID3D11Texture2D *result = NULL;
+    struct d3d_texture2d *texture;
+
+    AcquireSRWLockShared(&video_lock);
+    LIST_FOR_EACH_ENTRY(texture, &video_frames, struct d3d_texture2d, video_entry)
+    {
+        LONG refs;
+
+        if (texture->video_frame.Handle != handle) continue;
+        while ((refs = InterlockedCompareExchange(&texture->refcount, 0, 0)) > 0)
+        {
+            if (InterlockedCompareExchange(&texture->refcount, refs + 1, refs) == refs)
+            {
+                result = &texture->ID3D11Texture2D_iface;
+                break;
+            }
+        }
+        break;
+    }
+    ReleaseSRWLockShared(&video_lock);
+    return result;
+}
 
 static HRESULT STDMETHODCALLTYPE d3d11_texture2d_QueryInterface(ID3D11Texture2D *iface, REFIID riid, void **object)
 {
@@ -752,6 +783,12 @@ static void STDMETHODCALLTYPE d3d_texture2d_wined3d_object_released(void *parent
 {
     struct d3d_texture2d *texture = parent;
 
+    if (texture->video_entry.next)
+    {
+        AcquireSRWLockExclusive(&video_lock);
+        list_remove(&texture->video_entry);
+        ReleaseSRWLockExclusive(&video_lock);
+    }
     if (texture->dxgi_resource) IUnknown_Release(texture->dxgi_resource);
     free(texture);
 }
@@ -1034,9 +1071,15 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
     }
 
     needs_surface = desc->MipLevels == 1 && desc->ArraySize == 1;
+    if (device->share_video_frames && needs_surface && desc->Usage == D3D11_USAGE_DEFAULT
+            && desc->SampleDesc.Count == 1 && (desc->Format == DXGI_FORMAT_B8G8R8A8_UNORM
+            || desc->Format == DXGI_FORMAT_B8G8R8X8_UNORM || desc->Format == DXGI_FORMAT_R8G8B8A8_UNORM))
+        texture->video_frame.Handle = ULongToHandle(InterlockedIncrement(&video_id));
+
     hr = d3d_device_create_dxgi_resource((IUnknown *)&device->ID3D10Device1_iface,
             wined3d_texture_get_resource(texture->wined3d_texture), (IUnknown *)&texture->ID3D10Texture2D_iface,
-            needs_surface, &texture->dxgi_resource);
+            needs_surface, texture->video_frame.Handle ? &texture->video_frame : NULL,
+            &texture->dxgi_resource);
     if (FAILED(hr))
     {
         ERR("Failed to create DXGI resource, returning %#.lx\n", hr);
@@ -1047,6 +1090,12 @@ HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DE
     wined3d_mutex_unlock();
 
     ID3D11Device5_AddRef(texture->device = &device->ID3D11Device5_iface);
+    if (texture->video_frame.Handle)
+    {
+        AcquireSRWLockExclusive(&video_lock);
+        list_add_tail(&video_frames, &texture->video_entry);
+        ReleaseSRWLockExclusive(&video_lock);
+    }
 
     TRACE("Created texture %p.\n", texture);
     *out = texture;
@@ -1495,7 +1544,7 @@ static HRESULT d3d_texture3d_init(struct d3d_texture3d *texture, struct d3d_devi
 
     hr = d3d_device_create_dxgi_resource((IUnknown *)&device->ID3D10Device1_iface,
             wined3d_texture_get_resource(texture->wined3d_texture), (IUnknown *)&texture->ID3D10Texture3D_iface,
-            FALSE, &texture->dxgi_resource);
+            FALSE, NULL, &texture->dxgi_resource);
     if (FAILED(hr))
     {
         ERR("Failed to create DXGI resource, returning %#.lx\n", hr);

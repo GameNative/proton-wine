@@ -37,6 +37,7 @@
 #include "wine/wined3d.h"
 #include "wine/winedxgi.h"
 #include "wine/rbtree.h"
+#include "wine/list.h"
 
 struct d3d_device;
 
@@ -62,7 +63,7 @@ DWORD wined3d_map_flags_from_d3d10_map_type(D3D10_MAP map_type);
 DWORD wined3d_clear_flags_from_d3d11_clear_flags(UINT clear_flags);
 unsigned int wined3d_access_from_d3d11(D3D11_USAGE usage, UINT cpu_access);
 HRESULT d3d_device_create_dxgi_resource(IUnknown *device, struct wined3d_resource *wined3d_resource,
-        IUnknown *outer, BOOL needs_surface, IUnknown **dxgi_resource);
+        IUnknown *outer, BOOL needs_surface, const DXGI_SHARED_RESOURCE *shared, IUnknown **dxgi_resource);
 
 enum D3D11_USAGE d3d11_usage_from_d3d10_usage(enum D3D10_USAGE usage);
 enum D3D10_USAGE d3d10_usage_from_d3d11_usage(enum D3D11_USAGE usage);
@@ -143,6 +144,8 @@ struct d3d_texture2d
     struct wined3d_texture *wined3d_texture;
     struct wined3d_swapchain *swapchain;
     D3D11_TEXTURE2D_DESC desc;
+    struct list video_entry;
+    DXGI_SHARED_RESOURCE video_frame;
     ID3D11Device5 *device;
 };
 
@@ -151,6 +154,7 @@ static inline struct d3d_texture2d *impl_from_ID3D11Texture2D(ID3D11Texture2D *i
     return CONTAINING_RECORD(iface, struct d3d_texture2d, ID3D11Texture2D_iface);
 }
 
+ID3D11Texture2D *d3d_get_video_frame(HANDLE handle);
 HRESULT d3d_texture2d_create(struct d3d_device *device, const D3D11_TEXTURE2D_DESC *desc,
         struct wined3d_texture *wined3d_texture,
         const D3D11_SUBRESOURCE_DATA *data, struct d3d_texture2d **out);
@@ -578,6 +582,7 @@ struct d3d_device
     LONG refcount;
 
     BOOL d3d11_only;
+    BOOL share_video_frames;
 
     struct d3d_device_context_state *state;
     struct d3d11_device_context immediate_context;

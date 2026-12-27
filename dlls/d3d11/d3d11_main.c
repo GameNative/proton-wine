@@ -138,6 +138,8 @@ HRESULT WINAPI D3D11CoreCreateDevice(IDXGIFactory *factory, IDXGIAdapter *adapte
         return E_FAIL;
     }
     d3d_device->d3d11_only = TRUE;
+    d3d_device->share_video_frames = (flags & D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
+            && GetModuleHandleW(L"Mokoko X.exe") == GetModuleHandleW(NULL);
 
     return S_OK;
 }
