@@ -319,7 +319,10 @@ NTSTATUS WINAPI RtlpWaitForCriticalSection( RTL_CRITICAL_SECTION *crit )
 
         ERR( "section %p %s wait timed out in thread %04lx, blocked by %04lx, retrying (%u sec)\n",
              crit, debugstr_a(crit_section_get_name(crit)), GetCurrentThreadId(), HandleToULong(crit->OwningThread), timeout );
+        ERR( "GN_CS timeout section %p count %ld recursion %ld semaphore %p\n",
+             crit, crit->LockCount, crit->RecursionCount, crit->LockSemaphore );
     }
+    if (timeout != 5) ERR( "GN_CS acquired after timeout section %p\n", crit );
     if (crit_section_has_debuginfo( crit )) crit->DebugInfo->ContentionCount++;
     return STATUS_SUCCESS;
 }
