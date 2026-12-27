@@ -887,7 +887,10 @@ NTSTATUS WINAPI RtlVirtualUnwind2( ULONG type, ULONG_PTR base, ULONG_PTR pc,
     TRACE( "type %lx base %I64x pc %I64x rva %I64x sp %I64x\n", type, base, pc, pc - base, context->Sp );
     if (limit_low || limit_high) FIXME( "limits not supported\n" );
 
-    if (!func && pc == context->Lr) return STATUS_BAD_FUNCTION_TABLE;  /* invalid leaf function */
+    /* For an unwound call, pc may point one instruction before the return address. */
+    if (!func && (pc == context->Lr ||
+                  ((context->ContextFlags & CONTEXT_UNWOUND_TO_CALL) && context->Pc == context->Lr)))
+        return STATUS_BAD_FUNCTION_TABLE;
 
     context->ContextFlags |= CONTEXT_UNWOUND_TO_CALL;
 
