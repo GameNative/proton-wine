@@ -3470,7 +3470,34 @@ static NTSTATUS find_dll_file( const WCHAR *load_path, const WCHAR *libname, UNI
             status = find_builtin_without_file( libname, nt_name, pwm, mapping, image_info, id );
     }
     else if (!(status = RtlDosPathNameToNtPathName_U_WithStatus( libname, nt_name, NULL, NULL )))
+    {
         status = open_dll_file( nt_name, pwm, mapping, image_info, id );
+#ifdef __aarch64__
+        /* An existing prefix can retain an x64 controller driver after switching Wine builds.
+         * Keep its service path, but map the current runtime's driver if the prefix ABI is wrong. */
+        if (status == STATUS_NOT_SUPPORTED && !_wcsicmp( libname, L"C:\\windows\\system32\\drivers\\winebus.sys" ))
+        {
+            static const WCHAR suffix[] = L"\\aarch64-windows\\winebus.sys";
+            WCHAR var[32];
+            DWORD i;
+            for (i = 0; ; i++)
+            {
+                UNICODE_STRING candidate;
+                NTSTATUS ret;
+                swprintf( var, ARRAY_SIZE(var), L"WINEDLLDIR%u", i );
+                if (get_env_var( var, ARRAY_SIZE(suffix), &candidate )) break;
+                RtlAppendUnicodeToString( &candidate, suffix );
+                ret = open_dll_file( &candidate, pwm, mapping, image_info, id );
+                RtlFreeUnicodeString( &candidate );
+                if (!ret)
+                {
+                    status = STATUS_SUCCESS;
+                    break;
+                }
+            }
+        }
+#endif
+    }
 
     if (status == STATUS_NOT_SUPPORTED) status = STATUS_INVALID_IMAGE_FORMAT;
 
