@@ -670,6 +670,25 @@ int CDECL __stdio_common_vsscanf(unsigned __int64 options,
                                        _locale_t locale,
                                        va_list valist)
 {
+    /* Forza Horizon 4 can pass a missing string during adapter enumeration.
+     * Report input failure before the scanner fetches the first byte. */
+    if (!input && length == (size_t)-1 && format)
+    {
+        WCHAR path[MAX_PATH], *name;
+        DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
+
+        if (len && len < MAX_PATH)
+        {
+            name = wcsrchr(path, '\\');
+            if (!_wcsicmp(name ? name + 1 : path, L"ForzaHorizon4.exe"))
+            {
+                WARN("Forza Horizon 4: null scanf input, returning EOF\n");
+                *_errno() = EINVAL;
+                return EOF;
+            }
+        }
+    }
+
     /* LEGACY_WIDE_SPECIFIERS only has got an effect on the wide
      * scanf. LEGACY_MSVCRT_COMPATIBILITY affects parsing of nan/inf,
      * but parsing of those isn't implemented at all yet. */
