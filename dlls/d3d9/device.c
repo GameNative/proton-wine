@@ -306,6 +306,29 @@ static BOOL wined3d_swapchain_desc_from_d3d9(struct wined3d_swapchain_desc *swap
 {
     D3DSWAPEFFECT highest_swapeffect = extended ? D3DSWAPEFFECT_FLIPEX : D3DSWAPEFFECT_COPY;
     UINT highest_bb_count = extended ? 30 : 3;
+    D3DPRESENT_PARAMETERS corrected;
+
+    /* LEGO Marvel can retry fullscreen creation with an empty size and a non-D3D format. */
+    if (!present_parameters->Windowed && !present_parameters->BackBufferWidth
+            && !present_parameters->BackBufferHeight && present_parameters->BackBufferFormat == 0x8146001a)
+    {
+        struct wined3d_display_mode mode;
+        char path[MAX_PATH], *name;
+        DWORD len = GetModuleFileNameA(NULL, path, sizeof(path));
+
+        if (len && len < sizeof(path) && (name = strrchr(path, '\\'))
+                && !lstrcmpiA(name + 1, "LEGOMARVEL.exe")
+                && SUCCEEDED(wined3d_output_get_display_mode(output, &mode, NULL))
+                && mode.width && mode.height && mode.format_id != WINED3DFMT_UNKNOWN)
+        {
+            corrected = *present_parameters;
+            corrected.BackBufferWidth = mode.width;
+            corrected.BackBufferHeight = mode.height;
+            corrected.BackBufferFormat = d3dformat_from_wined3dformat(mode.format_id);
+            corrected.FullScreen_RefreshRateInHz = mode.refresh_rate;
+            present_parameters = &corrected;
+        }
+    }
 
     if (!present_parameters->SwapEffect || present_parameters->SwapEffect > highest_swapeffect)
     {
