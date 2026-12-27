@@ -5755,10 +5755,33 @@ IDWriteFontFileLoader *get_local_fontfile_loader(void)
     return (IDWriteFontFileLoader *)&local_fontfile_loader.IDWriteLocalFontFileLoader_iface;
 }
 
+/* WPF consumes local reference names as absolute file URIs. Use the drive
+ * alias only when it resolves to the same host path. */
+static WCHAR *get_unix_font_alias(const WCHAR *path)
+{
+    char *original, *candidate;
+    WCHAR *alias;
+    BOOL matches;
+
+    if (wcsncmp(path, L"\\??\\unix\\", 9)) return NULL;
+    if (!(alias = wcsdup(path + 6))) return NULL;
+    alias[0] = 'Z';
+    alias[1] = ':';
+    original = wine_get_unix_file_name(path);
+    candidate = wine_get_unix_file_name(alias);
+    matches = original && candidate && !strcmp(original, candidate);
+    HeapFree(GetProcessHeap(), 0, candidate);
+    HeapFree(GetProcessHeap(), 0, original);
+    if (matches) return alias;
+    free(alias);
+    return NULL;
+}
+
 HRESULT get_local_refkey(const WCHAR *path, const FILETIME *writetime, void **key, UINT32 *size)
 {
     WIN32_FILE_ATTRIBUTE_DATA info;
     struct local_refkey *refkey;
+    WCHAR *alias;
     size_t len;
 
     if (!path)
@@ -5772,16 +5795,22 @@ HRESULT get_local_refkey(const WCHAR *path, const FILETIME *writetime, void **ke
         writetime = &info.ftLastWriteTime;
     }
 
+    alias = get_unix_font_alias(path);
+    if (alias) path = alias;
     len = wcslen(path) + 1;
 
     *size = FIELD_OFFSET(struct local_refkey, name) + len * sizeof(WCHAR);
     *key = NULL;
 
     if (!(refkey = malloc(*size)))
+    {
+        free(alias);
         return E_OUTOFMEMORY;
+    }
 
     refkey->writetime = *writetime;
     memcpy(refkey->name, path, len * sizeof(WCHAR));
+    free(alias);
 
     *key = refkey;
 
