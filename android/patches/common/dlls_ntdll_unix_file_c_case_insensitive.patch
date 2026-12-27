@@ -1,60 +1,168 @@
 ntdll: a name absent from a case-folding volume is not searched case-insensitively
 
 MediaProvider serves /storage/<uuid> from a FUSE mount over exFAT/FAT: the
-kernel lookup folds case and the volume has no 8.3 short names, so a name that
-fails the exact-case fstatat in find_file_in_dir() is absent. Wine does not
-know that (get_dir_case_sensitivity() recognises only EXT4_CASEFOLD_FL and
-.ciopfs), so every miss, 8.3 probes included, opened the directory, fdopendir'd
-it and walked the whole listing: ~5-10 ms per listing of the RE4 directory on
-a Retroid Pocket Nova, dozens per second on the main thread.
+kernel lookup folds case, so a name that fails the exact-case fstatat in
+find_file_in_dir() is absent. Wine does not know that
+(get_dir_case_sensitivity() recognises only EXT4_CASEFOLD_FL and .ciopfs), so
+every miss opened the directory, fdopendir'd it and walked the whole listing,
+twice (lookup_unix_name() retries with the reparse name): ~5-10 ms per listing
+of the RE4 directory on a Retroid Pocket Nova.
 
-The launcher sets WINE_FS_CASE_INSENSITIVE to a path on the game volume when it
-folds case (its prefix and wine's own DLLs live on a case-sensitive ext4/f2fs
-volume, where the shortcut would hide builtin DLLs: the on-disk names are
-lowercase while PE imports ask for SHELL32.dll etc). The shortcut therefore
-compares the device of the directory being searched with the device of that
-path, and only skips the walk on the case-folding volume itself.
+The launcher names a directory on such a volume in WINE_FS_CASE_INSENSITIVE.
+Wine checks the claim once: a directory on that device must answer to its
+case-toggled name with the same inode, and the device must not be the one
+that holds the prefix or wine's DLLs (the on-disk names are lowercase while PE
+imports ask for SHELL32.dll etc). The variable is ignored while the fast-path
+preload is active (FFP_ENABLE=1): its misses come from a cache and the walk is
+what corrects a stale one.
+
+For a directory on that device, an all-ASCII name whose exact lookup returned
+ENOENT is handled like on a case-insensitive directory without the VFAT ioctl:
+only a hashed short name (name[4] == '~') is still searched. The device is
+taken from the directory being searched, so it also works for the AT_FDCWD
+lookups of absolute paths.
 
 diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
-index 964752cbc81..7c9c3955f6c 100644
+index 964752cbc81..23baf163238 100644
 --- a/dlls/ntdll/unix/file.c
 +++ b/dlls/ntdll/unix/file.c
-@@ -3025,6 +3025,30 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
+@@ -3025,6 +3025,102 @@ NTSTATUS WINAPI NtQueryDirectoryFile( HANDLE handle, HANDLE event, PIO_APC_ROUTI
  }
  
  
 +/* MediaProvider serves /storage/<uuid> from a FUSE mount over exFAT/FAT: the
-+ * kernel lookup folds case and the volume has no 8.3 short names, so a name
-+ * that misses the exact-case lookup is absent. Wine does not know that
-+ * (get_dir_case_sensitivity() recognises only EXT4_CASEFOLD_FL and .ciopfs).
-+ * The launcher sets WINE_FS_CASE_INSENSITIVE to a path on that volume when it
-+ * folds case (the prefix lives on a case-sensitive ext4/f2fs volume, so the
-+ * shortcut is limited to directories on the same device). */
-+static BOOL dir_folds_case( int root_fd )
++ * kernel lookup folds case, so a name that misses the exact-case lookup in
++ * find_file_in_dir() is absent and the directory walk cannot find it. Wine
++ * does not know that (get_dir_case_sensitivity() recognises only
++ * EXT4_CASEFOLD_FL and .ciopfs).
++ * The launcher names a directory on such a volume in WINE_FS_CASE_INSENSITIVE.
++ * The claim is checked once: a directory on that device must answer to its
++ * case-toggled name with the same inode, and the device must not hold the
++ * prefix or wine's own DLLs (their on-disk names are lowercase while PE
++ * imports ask for SHELL32.dll etc). */
++static dev_t case_fold_dev;
++static BOOL case_fold_enabled;
++static pthread_once_t case_fold_once = PTHREAD_ONCE_INIT;
++
++static void init_case_fold_dev(void)
 +{
-+    static int dev_known;
-+    static dev_t fold_dev;
++    const char *env = getenv( "WINE_FS_CASE_INSENSITIVE" );
++    const char *preload = getenv( "FFP_ENABLE" );
++    const char *own = NULL;
++    struct stat st, dir_st, parent_st, toggled_st;
++    char *path, *p, *q;
++    unsigned int i;
++
++    if (!env || env[0] != '/') return;
++    if (preload && preload[0] == '1')
++    {
++        /* its misses come from a cache; the walk is what corrects a stale one */
++        WARN( "not used: the preload answers lookups from a cache\n" );
++        return;
++    }
++    if (stat( env, &st ) || !S_ISDIR( st.st_mode ))
++    {
++        WARN( "not used: %s is not a directory\n", debugstr_a(env) );
++        return;
++    }
++    if (config_dir && !stat( config_dir, &dir_st ) && dir_st.st_dev == st.st_dev) own = config_dir;
++    if (data_dir && !stat( data_dir, &dir_st ) && dir_st.st_dev == st.st_dev) own = data_dir;
++    for (i = 0; dll_paths && dll_paths[i]; i++)
++        if (!stat( dll_paths[i], &dir_st ) && dir_st.st_dev == st.st_dev) own = dll_paths[i];
++    if (own)
++    {
++        WARN( "not used for %s: %s is on the same device\n", debugstr_a(env), debugstr_a(own) );
++        return;
++    }
++    if (!(path = strdup( env ))) return;
++
++    for (;;)
++    {
++        BOOL has_letter = FALSE;
++        int ret;
++
++        p = path + strlen( path );
++        while (p > path + 1 && p[-1] == '/') *--p = 0;
++        if (!(p = strrchr( path, '/' )) || !p[1]) break;
++        if (lstat( path, &dir_st ) || !S_ISDIR( dir_st.st_mode ) || dir_st.st_dev != st.st_dev) break;
++        *p = 0;
++        ret = stat( p == path ? "/" : path, &parent_st );
++        *p = '/';
++        if (ret || parent_st.st_dev != st.st_dev) break;  /* the lookup of this name is on another device */
++
++        for (q = p + 1; *q; q++)
++        {
++            if (*q >= 'a' && *q <= 'z') *q -= 'a' - 'A';
++            else if (*q >= 'A' && *q <= 'Z') *q += 'a' - 'A';
++            else continue;
++            has_letter = TRUE;
++        }
++        if (has_letter)
++        {
++            if (!lstat( path, &toggled_st ) && toggled_st.st_dev == dir_st.st_dev &&
++                toggled_st.st_ino == dir_st.st_ino)
++            {
++                case_fold_dev = st.st_dev;
++                case_fold_enabled = TRUE;
++            }
++            break;
++        }
++        if (p == path) break;
++        *p = 0;  /* no letter in this name, try the parent's */
++    }
++    free( path );
++
++    if (case_fold_enabled) TRACE( "lookups on the device of %s fold case\n", debugstr_a(env) );
++    else WARN( "not used for %s: no directory there answers to its case-toggled name\n", debugstr_a(env) );
++}
++
++/* check if the kernel lookup in a directory is known to fold case */
++static BOOL dir_folds_case( int root_fd, const char *dir )
++{
 +    struct stat st;
 +
-+    if (!dev_known)
-+    {
-+        const char *path = getenv( "WINE_FS_CASE_INSENSITIVE" );
-+        if (path && path[0] == '/' && !stat( path, &st ) && st.st_dev) fold_dev = st.st_dev;
-+        dev_known = 1;
-+    }
-+    if (!fold_dev) return FALSE;
-+    if (fstat( root_fd, &st )) return FALSE;
-+    return st.st_dev == fold_dev;
++    pthread_once( &case_fold_once, init_case_fold_dev );
++    if (!case_fold_enabled) return FALSE;
++    return !fstatat( root_fd, dir, &st, 0 ) && st.st_dev == case_fold_dev;
 +}
 +
  /***********************************************************************
   *           find_file_in_dir
   *
-@@ -3052,6 +3076,7 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
+@@ -3036,11 +3132,11 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
+                                   BOOLEAN check_case )
+ {
+     WCHAR buffer[MAX_DIR_ENTRY_LEN];
+-    BOOLEAN is_name_8_dot_3;
++    BOOLEAN is_name_8_dot_3, exact_miss = FALSE;
+     DIR *dir;
+     struct dirent *de;
+     struct stat st;
+-    int fd, ret;
++    int fd, ret, i;
+ 
+     /* try a shortcut for this directory */
+ 
+@@ -3050,6 +3146,7 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
+     {
+         unix_name[pos + ret] = 0;
          if (!fstatat( root_fd, unix_name, &st, 0 )) return STATUS_SUCCESS;
++        exact_miss = (errno == ENOENT);
      }
      if (check_case) goto not_found;  /* we want an exact match */
-+    if (dir_folds_case( root_fd )) goto not_found;
  
-     if (pos > 1) unix_name[pos - 1] = 0;
-     else unix_name[1] = 0;  /* keep the initial slash */
+@@ -3063,6 +3160,14 @@ static NTSTATUS find_file_in_dir( int root_fd, char *unix_name, int pos, const W
+     is_name_8_dot_3 = is_name_8_dot_3 && length >= 8 && name[4] == '~';
+ #endif
+ 
++    /* the exact lookup already folded case: only one of our hashed short names can still match */
++    for (i = 0; exact_miss && i < length; i++) if (name[i] >= 0x80) exact_miss = FALSE;
++    if (exact_miss && dir_folds_case( root_fd, unix_name ))
++    {
++        is_name_8_dot_3 = is_name_8_dot_3 && length >= 8 && name[4] == '~';
++        if (!is_name_8_dot_3) goto not_found;
++    }
++
+     if (!is_name_8_dot_3 && !get_dir_case_sensitivity( root_fd, unix_name )) goto not_found;
+ 
+     /* now look for it through the directory */
