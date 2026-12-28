@@ -60,6 +60,11 @@ struct xinput_controller
     HANDLE device;
     WCHAR device_path[MAX_PATH];
     BOOL enabled;
+    DWORD log_tick;
+    WORD log_buttons;
+    SHORT log_lx, log_ly;
+    BOOL log_overlay, log_enabled;
+    BOOL logged;
 
     struct
     {
@@ -846,17 +851,48 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputSetState(DWORD index, XINPUT_VIBRATION *vib
  * XInputGetState() in the hook, so we need a wrapper. */
 static DWORD xinput_get_state(DWORD index, XINPUT_STATE *state)
 {
+    static LONG disconnected;
+    struct xinput_controller *pad;
+    DWORD now;
+    BOOL overlay;
+
     if (!state) return ERROR_BAD_ARGUMENTS;
 
     start_update_thread();
 
     if (index >= XUSER_MAX_COUNT) return ERROR_BAD_ARGUMENTS;
-    if (!controller_lock(&controllers[index])) return ERROR_DEVICE_NOT_CONNECTED;
+    pad = &controllers[index];
+    if (!controller_lock(pad))
+    {
+        if (!index && !InterlockedExchange(&disconnected, 1))
+            MESSAGE("GN-XInput slot=0 result=disconnected\n");
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
 
-    if (WaitForSingleObject(steam_overlay_event, 0) == WAIT_OBJECT_0) memset(state, 0, sizeof(*state));
-    else *state = controllers[index].state;
+    overlay = WaitForSingleObject(steam_overlay_event, 0) == WAIT_OBJECT_0;
+    if (overlay) memset(state, 0, sizeof(*state));
+    else *state = pad->state;
 
-    controller_unlock(&controllers[index]);
+    now = GetTickCount();
+    if (!pad->logged || now - pad->log_tick >= 1000 || pad->log_overlay != overlay ||
+        pad->log_enabled != pad->enabled || pad->log_buttons != pad->state.Gamepad.wButtons ||
+        abs(pad->log_lx - pad->state.Gamepad.sThumbLX) >= 8192 ||
+        abs(pad->log_ly - pad->state.Gamepad.sThumbLY) >= 8192)
+    {
+        if (!index) InterlockedExchange(&disconnected, 0);
+        pad->logged = TRUE;
+        pad->log_tick = now;
+        pad->log_enabled = pad->enabled;
+        pad->log_overlay = overlay;
+        pad->log_buttons = pad->state.Gamepad.wButtons;
+        pad->log_lx = pad->state.Gamepad.sThumbLX;
+        pad->log_ly = pad->state.Gamepad.sThumbLY;
+        MESSAGE("GN-XInput slot=%lu enabled=%d overlay=%d cached=%lu/%04x/%d,%d result=success packet=%lu buttons=%04x left=%d,%d\n",
+                index, pad->enabled, overlay, pad->state.dwPacketNumber, pad->log_buttons, pad->log_lx,
+                pad->log_ly, state->dwPacketNumber, state->Gamepad.wButtons, state->Gamepad.sThumbLX,
+                state->Gamepad.sThumbLY);
+    }
+    controller_unlock(pad);
 
     return ERROR_SUCCESS;
 }
