@@ -507,6 +507,105 @@ LRESULT WINAPI PackTouchHitTestingProximityEvaluation(const TOUCH_HIT_TESTING_IN
     return 0;
 }
 
+#if defined(__x86_64__) && !defined(__arm64ec__)
+/* Diagnostic only. Wine obtains the other thread's context via the server.
+ * Its stack can advance before the copy, so report candidates, not frames.
+ * Never log stack contents or addresses outside known executable sections. */
+static volatile LONG suzerain_input_tick;
+static ULONG_PTR suzerain_stack_top;
+static DWORD suzerain_thread_id;
+
+static DWORD WINAPI suzerain_sample_input( void *arg )
+{
+    static const WCHAR * const names[] = { L"GameAssembly.dll", L"UnityPlayer.dll", L"ntdll.dll",
+        L"kernelbase.dll", L"steam_api64.dll", L"d3d11.dll", L"dxgi.dll", L"win32u.dll" };
+    static const DWORD delays[] = { 2000, 6000, 15000, 30000 };
+    struct { ULONG_PTR base, begin, end; unsigned int id; } ranges[32];
+    unsigned int count = 0, i, j, k, sample = 0, attempts, hits;
+    ULONG_PTR stack[2048];
+    HANDLE thread = arg;
+    LONG tick = 0, latest;
+    CONTEXT ctx;
+    SIZE_T size;
+
+    for (i = 0; i < ARRAY_SIZE(names); ++i)
+    {
+        HMODULE mod;
+        IMAGE_NT_HEADERS *nt;
+        IMAGE_SECTION_HEADER *section;
+        if (!GetModuleHandleExW( 0, names[i], &mod )) continue;
+        nt = (IMAGE_NT_HEADERS *)((BYTE *)mod + ((IMAGE_DOS_HEADER *)mod)->e_lfanew);
+        section = IMAGE_FIRST_SECTION(nt);
+        for (j = 0; j < nt->FileHeader.NumberOfSections && count < ARRAY_SIZE(ranges); ++j)
+        {
+            if (!(section[j].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+            ranges[count].id = i;
+            ranges[count].base = (ULONG_PTR)mod;
+            ranges[count].begin = (ULONG_PTR)mod + section[j].VirtualAddress;
+            ranges[count].end = ranges[count].begin + section[j].Misc.VirtualSize;
+            ++count;
+        }
+        FreeLibrary( mod );
+    }
+    FIXME("SZ-input watching tid %04lx, %u code ranges\n", suzerain_thread_id, count);
+    for (attempts = 0; attempts < 600; ++attempts)
+    {
+        if (WaitForSingleObject( thread, 1000 ) != WAIT_TIMEOUT) break;
+        latest = InterlockedCompareExchange( &suzerain_input_tick, 0, 0 );
+        if (tick != latest) { sample = 0; tick = latest; }
+        if (sample == ARRAY_SIZE(delays) || GetTickCount() - (DWORD)tick < delays[sample]) continue;
+        ++sample;
+        ctx.ContextFlags = CONTEXT_CONTROL;
+        if (!GetThreadContext( thread, &ctx ) || !ctx.Rsp || ctx.Rsp >= suzerain_stack_top)
+        {
+            FIXME("SZ-input %u context unavailable\n", sample);
+            continue;
+        }
+        size = min( sizeof(stack), suzerain_stack_top - ctx.Rsp );
+        if (!ReadProcessMemory( GetCurrentProcess(), (void *)ctx.Rsp, stack, size, NULL ))
+        {
+            FIXME("SZ-input %u stack unavailable\n", sample);
+            continue;
+        }
+        FIXME("SZ-input %u after %lu ms, code candidates\n", sample, GetTickCount() - (DWORD)tick);
+        for (k = hits = 0; k <= size / sizeof(*stack) && hits < 32; ++k)
+        {
+            ULONG_PTR pc = k ? stack[k-1] : ctx.Rip;
+            for (i = 0; i < count; ++i)
+            {
+                if (pc < ranges[i].begin || pc >= ranges[i].end) continue;
+                FIXME("SZ-input %u slot %u %s+%lx\n", sample, k, debugstr_w(names[ranges[i].id]),
+                      (unsigned long)(pc - ranges[i].base));
+                ++hits;
+                break;
+            }
+        }
+    }
+    CloseHandle( thread );
+    return 0;
+}
+
+static void suzerain_note_input(void)
+{
+    static LONG started;
+    WCHAR path[MAX_PATH], *name;
+    HANDLE target, worker;
+    DWORD len = GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) );
+    if (!len || len >= ARRAY_SIZE(path)) return;
+    name = wcsrchr( path, '\\' );
+    if (wcsicmp( name ? name + 1 : path, L"Suzerain.exe" )) return;
+    InterlockedExchange( &suzerain_input_tick, GetTickCount() );
+    if (InterlockedCompareExchange( &started, 1, 0 )) return;
+    if (!DuplicateHandle( GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &target,
+                          THREAD_GET_CONTEXT | SYNCHRONIZE, FALSE, 0 )) return;
+    suzerain_stack_top = (ULONG_PTR)NtCurrentTeb()->Tib.StackBase;
+    suzerain_thread_id = GetCurrentThreadId();
+    worker = CreateThread( NULL, 0, suzerain_sample_input, target, 0, NULL );
+    if (worker) CloseHandle( worker );
+    else CloseHandle( target );
+}
+#endif
+
 /**********************************************************************
  * GetPointerType [USER32.@]
  */
@@ -520,6 +619,13 @@ BOOL WINAPI GetPointerType(UINT32 id, POINTER_INPUT_TYPE *type)
         return FALSE;
     }
 
+#if defined(__x86_64__) && !defined(__arm64ec__)
+    {
+        DWORD saved_error = GetLastError();
+        suzerain_note_input();
+        SetLastError( saved_error );
+    }
+#endif
     if (id == 1) *type = PT_MOUSE;
     else *type = PT_TOUCH;
     return TRUE;
