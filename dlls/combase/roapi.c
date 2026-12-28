@@ -149,6 +149,7 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID 
     PFNGETACTIVATIONFACTORY pDllGetActivationFactory;
     IActivationFactory *factory;
     WCHAR *library;
+    DWORD load_flags = 0;
     HMODULE module;
     HRESULT hr;
 
@@ -161,13 +162,21 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID 
         return hr;
 
     hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library);
-    if (FAILED(hr))
+    if (hr == REGDB_E_CLASSNOTREG &&
+        !wcscmp(WindowsGetStringRawBuffer(classid, NULL), L"Windows.Storage.Streams.Buffer"))
+    {
+        /* Older prefixes can lack the Buffer registration from wintypes/classes.idl. */
+        if (!(library = wcsdup(L"wintypes.dll"))) return E_OUTOFMEMORY;
+        load_flags = LOAD_LIBRARY_SEARCH_SYSTEM32;
+        WARN("Using wintypes.dll for unregistered %s\n", debugstr_hstring(classid));
+    }
+    else if (FAILED(hr))
     {
         ERR("Failed to find library for %s\n", debugstr_hstring(classid));
         return hr;
     }
 
-    if (!(module = LoadLibraryW(library)))
+    if (!(module = LoadLibraryExW(library, NULL, load_flags)))
     {
         ERR("Failed to load module %s\n", debugstr_w(library));
         hr = HRESULT_FROM_WIN32(GetLastError());
