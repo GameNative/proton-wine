@@ -640,14 +640,13 @@ static bool open_local_wma(struct wg_transform *transform, int version)
     UINT32 size;
     int channels, rate, align, bitrate, depth;
 
-    if (version != 1 && version != 2 && version != 3) return false;
+    if (version != 2) return false;
     if (!gst_structure_get_int(s, "rate", &rate) || rate <= 0 ||
-        !gst_structure_get_int(s, "channels", &channels) || channels < 1 || channels > 8 ||
+        !gst_structure_get_int(s, "channels", &channels) || channels < 1 || channels > 2 ||
         !gst_structure_get_int(s, "block_align", &align) || align <= 0 ||
         !gst_structure_get_int(s, "bitrate", &bitrate) ||
         !gst_structure_get_int(s, "depth", &depth)) return false;
-    if (!(codec = avcodec_find_decoder(version == 1 ? AV_CODEC_ID_WMAV1 :
-            version == 2 ? AV_CODEC_ID_WMAV2 : AV_CODEC_ID_WMAPRO))) return false;
+    if (!(codec = avcodec_find_decoder(AV_CODEC_ID_WMAV2))) return false;
     if (!(ctx = avcodec_alloc_context3(codec))) return false;
     ctx->sample_rate = rate;
     ctx->block_align = align;
@@ -763,6 +762,10 @@ static bool transform_create_decoder_elements(struct wg_transform *transform,
 
     if (!strcmp(input_mime, "audio/x-raw") || !strcmp(input_mime, "video/x-raw"))
     {
+#ifdef HAVE_FFMPEG
+        /* The source pad carries PCM, but the input queue still takes compressed packets. */
+        if (transform->wma) return true;
+#endif
         transform->attrs.input_queue_length = 16;
         return true;
     }
@@ -800,12 +803,11 @@ static bool transform_create_decoder_elements(struct wg_transform *transform,
     element = NULL;
     if (transform->attrs.local_wma && !strcmp(input_mime, "audio/x-wma"))
     {
-        static const char *const names[] = {NULL, "avdec_wmav1", "avdec_wmav2", "avdec_wmapro", "avdec_wmalossless"};
         gint version = 0;
 
         if (gst_structure_get_int(gst_caps_get_structure(parsed_caps, 0), "wmaversion", &version)
-                && version > 0 && version < ARRAY_SIZE(names))
-            element = gst_element_factory_make(names[version], NULL);
+                && version == 2)
+            element = gst_element_factory_make("avdec_wmav2", NULL);
         fprintf(stderr, "winegstreamer: WMA version %d decoder %s.\n", version,
                 element ? GST_ELEMENT_NAME(element) : "unavailable, using default");
     }
