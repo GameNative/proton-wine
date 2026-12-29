@@ -116,19 +116,24 @@ static HRESULT FAudio_WMAMF_ProcessOutput(
 			&copy_size
 		);
 		FAudio_assert(!FAILED(hr) && "Failed to lock buffer bytes!");
-		if (impl->output_pos + copy_size > impl->output_size)
+		if (copy_size > impl->output_size - impl->output_pos)
 		{
-			impl->output_size = max(
-				impl->output_pos + copy_size,
-				impl->output_size * 3 / 2
-			);
-			impl->output_buf = voice->audio->pRealloc(
-				impl->output_buf,
-				impl->output_size
-			);
-			FAudio_assert(impl->output_buf && "Failed to resize output buffer!");
+			size_t growth = max(copy_size - (impl->output_size - impl->output_pos),
+				impl->output_size / 2);
+			char *buf;
+
+			if (growth > SIZE_MAX - impl->output_size ||
+				!(buf = voice->audio->pRealloc(impl->output_buf, impl->output_size + growth)))
+			{
+				IMFMediaBuffer_Unlock(media_buffer);
+				IMFMediaBuffer_Release(media_buffer);
+				if (!impl->output_sample) IMFSample_Release(output.pSample);
+				return E_OUTOFMEMORY;
+			}
+			impl->output_buf = buf;
+			impl->output_size += growth;
 		}
-		FAudio_memcpy(impl->output_buf + impl->output_pos, copy_buf, copy_size);
+		if (copy_size) FAudio_memcpy(impl->output_buf + impl->output_pos, copy_buf, copy_size);
 		impl->output_pos += copy_size;
 		LOG_INFO(voice->audio, "pulled %lx bytes at %Ix", copy_size, impl->output_pos);
 		hr = IMFMediaBuffer_Unlock(media_buffer);
@@ -158,33 +163,25 @@ static void FAudio_INTERNAL_DecodeWMAMF(
 	{
 		if (wfx->Format.wFormatTag == FAUDIO_FORMAT_EXTENSIBLE)
 		{
-			const FAudioBufferWMA *wma = &voice->src.bufferList->bufferWMA;
-			const UINT32 *output_sizes = wma->pDecodedPacketCumulativeBytes;
-
+			/* The caller's packet table may no longer be valid on the mixer
+			 * thread. Grow the cache from actual decoder output instead. */
 			impl->input_size = wfx->Format.nBlockAlign;
-			impl->output_size = max(
-				impl->output_size,
-				output_sizes[wma->PacketCount - 1]
-			);
 		}
 		else
 		{
 			const FAudioXMA2WaveFormat *xwf = (const FAudioXMA2WaveFormat *)wfx;
+			size_t size = (size_t) xwf->dwSamplesEncoded *
+				voice->src.format->nChannels * (voice->src.format->wBitsPerSample / 8);
 
 			impl->input_size = xwf->dwBytesPerBlock;
-			impl->output_size = max(
-				impl->output_size,
-				(size_t) xwf->dwSamplesEncoded *
-				voice->src.format->nChannels *
-				(voice->src.format->wBitsPerSample / 8)
-			);
+			if (size > impl->output_size)
+			{
+				char *buf = voice->audio->pRealloc(impl->output_buf, size);
+				if (!buf) goto error;
+				impl->output_buf = buf;
+				impl->output_size = size;
+			}
 		}
-
-		impl->output_buf = voice->audio->pRealloc(
-			impl->output_buf,
-			impl->output_size
-		);
-		FAudio_assert(impl->output_buf && "Failed to allocate output buffer!");
 
 		LOG_INFO(voice->audio, "sending BOS to %p", impl->decoder);
 		hr = IMFTransform_ProcessMessage(

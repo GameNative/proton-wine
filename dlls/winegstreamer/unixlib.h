@@ -342,6 +342,7 @@ struct wg_transform_attrs
     BOOL allow_format_change;
     BOOL low_latency;
     BOOL preserve_timestamps;
+    BOOL prefer_wmav2;
 };
 
 struct wg_transform_create_params

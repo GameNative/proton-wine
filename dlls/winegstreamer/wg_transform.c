@@ -660,7 +660,10 @@ static bool transform_create_decoder_elements(struct wg_transform *transform,
         parsed_caps = gst_caps_ref(transform->input_caps);
     }
 
-    if (!(element = find_element(GST_ELEMENT_FACTORY_TYPE_DECODER, parsed_caps, sink_caps)))
+    /* Hydrophobia has no cached transcode. Prefer the installed decoder
+     * for its WMA v2 transform without changing process-wide plugin ranks. */
+    element = transform->attrs.prefer_wmav2 ? create_element("avdec_wmav2", "libav") : NULL;
+    if (!element && !(element = find_element(GST_ELEMENT_FACTORY_TYPE_DECODER, parsed_caps, sink_caps)))
         goto done;
 
     /* h264parse currently has a bug where it will send an avc caps without codec_data when it

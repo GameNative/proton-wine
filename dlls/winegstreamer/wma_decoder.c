@@ -17,6 +17,8 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#include <wchar.h>
+
 #include "gst_private.h"
 
 #include "mfapi.h"
@@ -74,6 +76,15 @@ static inline struct wma_decoder *impl_from_IUnknown(IUnknown *iface)
 static HRESULT try_create_wg_transform(struct wma_decoder *decoder)
 {
     struct wg_transform_attrs attrs = {0};
+    WCHAR path[MAX_PATH], *name;
+    DWORD len;
+
+    if (IsEqualGUID(&decoder->input_type.subtype, &MFAudioFormat_WMAudioV8)
+            && (len = GetModuleFileNameW(NULL, path, ARRAY_SIZE(path))) && len < ARRAY_SIZE(path))
+    {
+        name = wcsrchr(path, '\\');
+        attrs.prefer_wmav2 = !lstrcmpiW(name ? name + 1 : path, L"HydroPC.exe");
+    }
 
     if (decoder->wg_transform)
     {
