@@ -1471,12 +1471,14 @@ volatile void *alloc_shared_object( mem_size_t shm_size )
     else
     {
         struct session_block *block;
+        /* Class extra bytes can leave the next object's 64-bit sequence counter unaligned. */
+        mem_size_t stride = round_size( size, sizeof(LONG64) - 1 );
 
-        if (!(block = find_free_session_block( size ))) return NULL;
+        if (!(block = find_free_session_block( stride ))) return NULL;
         object = (struct session_object *)(block->data + block->used_size);
         object->offset = block->offset + (char *)&object->obj - block->data;
         object->size = size;
-        block->used_size += size;
+        block->used_size += stride;
     }
 
     SHARED_WRITE_BEGIN( &object->obj.shm, object_shm_t )
