@@ -304,6 +304,8 @@ static pthread_mutex_t display_dc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static pthread_mutex_t user_mutex;
 static unsigned int user_lock_thread, user_lock_rec;
+static const char *user_lock_func;
+static unsigned int user_lock_line;
 
 #define GAMMA_RAMP_SIZE 256
 
@@ -366,10 +368,15 @@ static void init_default_gamma_ramp(void)
     }
 }
 
-void user_lock(void)
+void user_lock_at( const char *func, unsigned int line )
 {
     pthread_mutex_lock( &user_mutex );
-    if (!user_lock_rec++) user_lock_thread = GetCurrentThreadId();
+    if (!user_lock_rec++)
+    {
+        user_lock_thread = GetCurrentThreadId();
+        user_lock_func = func;
+        user_lock_line = line;
+    }
 }
 
 void user_unlock(void)
@@ -378,11 +385,12 @@ void user_unlock(void)
     pthread_mutex_unlock( &user_mutex );
 }
 
-void user_check_not_lock(void)
+void user_check_not_lock_at( const char *func, unsigned int line, unsigned int detail )
 {
     if (user_lock_thread == GetCurrentThreadId())
     {
-        ERR( "BUG: holding USER lock\n" );
+        ERR( "BUG: holding USER lock acquired in %s:%u depth %u, checked in %s:%u detail %#x\n",
+             user_lock_func, user_lock_line, user_lock_rec, func, line, detail );
         assert( 0 );
     }
 }

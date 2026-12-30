@@ -189,7 +189,7 @@ struct obj_locator get_window_class_locator( HWND hwnd )
 /***********************************************************************
  *           get_user_handle_ptr
  */
-void *get_user_handle_ptr( HANDLE handle, unsigned short type )
+void *get_user_handle_ptr_at( HANDLE handle, unsigned short type, const char *func, unsigned int line )
 {
     WORD index = USER_HANDLE_TO_INDEX( handle );
     void *ptr = NULL;
@@ -197,7 +197,7 @@ void *get_user_handle_ptr( HANDLE handle, unsigned short type )
 
     if (index >= MAX_USER_HANDLES) return NULL;
 
-    user_lock();
+    user_lock_at( func, line );
 
     if (!get_user_entry( handle, type, &entry, &handle )) ptr = NULL;
     else if (entry.pid != GetCurrentProcessId()) ptr = OBJ_OTHER_PROCESS;
@@ -464,11 +464,11 @@ BOOL is_desktop_window( HWND hwnd )
  * or WND_OTHER_PROCESS if handle may be valid in other process.
  * If ret value is a valid pointer, it must be released with WIN_ReleasePtr.
  */
-WND *get_win_ptr( HWND hwnd )
+WND *get_win_ptr_at( HWND hwnd, const char *func, unsigned int line )
 {
     WND *win;
 
-    if ((win = get_user_handle_ptr( hwnd, NTUSER_OBJ_WINDOW )) == WND_OTHER_PROCESS)
+    if ((win = get_user_handle_ptr_at( hwnd, NTUSER_OBJ_WINDOW, func, line )) == WND_OTHER_PROCESS)
     {
         if (is_desktop_window( hwnd )) win = WND_DESKTOP;
     }

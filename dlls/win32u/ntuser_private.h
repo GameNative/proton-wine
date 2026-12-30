@@ -239,7 +239,8 @@ extern struct vulkan_instance *vulkan_instance_create( const struct vulkan_insta
 /* window.c */
 HANDLE alloc_user_handle( void *ptr, unsigned short type );
 void *free_user_handle( HANDLE handle, unsigned short type );
-void *get_user_handle_ptr( HANDLE handle, unsigned short type );
+void *get_user_handle_ptr_at( HANDLE handle, unsigned short type, const char *func, unsigned int line );
+#define get_user_handle_ptr(h,t) get_user_handle_ptr_at( (h), (t), __func__, __LINE__ )
 void release_user_handle_ptr( void *ptr );
 void *next_thread_user_object( UINT tid, HANDLE *handle, unsigned short type );
 UINT win_set_flags( HWND hwnd, UINT set_mask, UINT clear_mask );
@@ -250,7 +251,8 @@ static inline UINT win_get_flags( HWND hwnd )
 }
 
 struct obj_locator get_window_class_locator( HWND hwnd );
-WND *get_win_ptr( HWND hwnd );
+WND *get_win_ptr_at( HWND hwnd, const char *func, unsigned int line );
+#define get_win_ptr(h) get_win_ptr_at( (h), __func__, __LINE__ )
 BOOL is_child( HWND parent, HWND child );
 BOOL is_window( HWND hwnd );
 

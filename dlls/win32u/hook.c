@@ -433,7 +433,7 @@ LRESULT call_message_hooks( INT id, INT code, WPARAM wparam, LPARAM lparam, size
     WCHAR module[MAX_PATH];
     DWORD_PTR ret;
 
-    user_check_not_lock();
+    user_check_not_lock_at( __func__, __LINE__, id );
 
     if (!is_hooked( id ))
     {
@@ -562,7 +562,7 @@ void WINAPI NtUserNotifyWinEvent( DWORD event, HWND hwnd, LONG object_id, LONG c
 
     TRACE( "%04x, %p, %d, %d\n", event, hwnd, object_id, child_id );
 
-    user_check_not_lock();
+    user_check_not_lock_at( __func__, __LINE__, event );
 
     if (!hwnd)
     {

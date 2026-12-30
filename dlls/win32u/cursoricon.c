@@ -63,9 +63,10 @@ struct cursoricon_object
 
 static struct list icon_cache = LIST_INIT( icon_cache );
 
-static struct cursoricon_object *get_icon_ptr( HICON handle )
+#define get_icon_ptr(h) get_icon_ptr_at( (h), __func__, __LINE__ )
+static struct cursoricon_object *get_icon_ptr_at( HICON handle, const char *func, unsigned int line )
 {
-    struct cursoricon_object *obj = get_user_handle_ptr( handle, NTUSER_OBJ_ICON );
+    struct cursoricon_object *obj = get_user_handle_ptr_at( handle, NTUSER_OBJ_ICON, func, line );
     if (obj == OBJ_OTHER_PROCESS)
     {
         WARN( "icon handle %p from other process\n", handle );
@@ -456,6 +457,28 @@ static HBITMAP copy_bitmap( HBITMAP bitmap )
 
     if (!bitmap) return 0;
     if (!NtGdiExtGetObjectW( bitmap, sizeof(bmp), &bmp )) return 0;
+
+    /* GetIconInfo holds the USER lock for both the icon and its frame.
+     * Avoid entering the display driver through a memory DC for DDBs.
+     * Keep the compatible DC path for DIB sections with a color table or masks. */
+    if (!bmp.bmBits)
+    {
+        LONG size = NtGdiGetBitmapBits( bitmap, 0, NULL );
+        void *bits;
+
+        if (size <= 0 || !(bits = malloc( size ))) return 0;
+        if (NtGdiGetBitmapBits( bitmap, size, bits ) == size)
+        {
+            new_bitmap = NtGdiCreateBitmap( bmp.bmWidth, bmp.bmHeight, bmp.bmPlanes, bmp.bmBitsPixel, NULL );
+            if (new_bitmap && NtGdiSetBitmapBits( new_bitmap, size, bits ) != size)
+            {
+                NtGdiDeleteObjectApp( new_bitmap );
+                new_bitmap = 0;
+            }
+        }
+        free( bits );
+        return new_bitmap;
+    }
 
     if ((src = NtGdiCreateCompatibleDC( 0 )) && (dst = NtGdiCreateCompatibleDC( 0 )))
     {
