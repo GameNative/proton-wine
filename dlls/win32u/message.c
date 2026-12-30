@@ -419,7 +419,7 @@ static BOOL init_win_proc_params( struct win_proc_params *params, HWND hwnd, UIN
 {
     if (!params->func) return FALSE;
 
-    user_check_not_lock();
+    user_check_not_lock_at( __func__, __LINE__, msg );
 
     params->hwnd = get_full_window_handle( hwnd );
     params->msg = msg;
@@ -438,7 +438,7 @@ static BOOL init_window_call_params( struct win_proc_params *params, HWND hwnd, 
     BOOL is_dialog;
     WND *win;
 
-    user_check_not_lock();
+    user_check_not_lock_at( __func__, __LINE__, msg );
 
     if (!is_current_thread_window( hwnd )) return FALSE;
     if (!(win = get_win_ptr( hwnd ))) return FALSE;
@@ -3876,7 +3876,7 @@ static LRESULT send_inter_thread_message( const struct send_message_info *info, 
            info->hwnd, info->msg, debugstr_msg_name(info->msg, info->hwnd),
            (long)info->wparam, info->lparam );
 
-    user_check_not_lock();
+    user_check_not_lock_at( __func__, __LINE__, info->msg );
 
     if (!put_message_in_queue( info, &reply_size )) return 0;
 
