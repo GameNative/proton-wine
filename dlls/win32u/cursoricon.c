@@ -63,9 +63,10 @@ struct cursoricon_object
 
 static struct list icon_cache = LIST_INIT( icon_cache );
 
-static struct cursoricon_object *get_icon_ptr( HICON handle )
+#define get_icon_ptr(h) get_icon_ptr_at( (h), __func__, __LINE__ )
+static struct cursoricon_object *get_icon_ptr_at( HICON handle, const char *func, unsigned int line )
 {
-    struct cursoricon_object *obj = get_user_handle_ptr( handle, NTUSER_OBJ_ICON );
+    struct cursoricon_object *obj = get_user_handle_ptr_at( handle, NTUSER_OBJ_ICON, func, line );
     if (obj == OBJ_OTHER_PROCESS)
     {
         WARN( "icon handle %p from other process\n", handle );

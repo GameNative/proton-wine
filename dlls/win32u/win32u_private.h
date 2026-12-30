@@ -195,9 +195,11 @@ extern MONITORINFO monitor_info_from_window( HWND hwnd, UINT flags );
 extern UINT monitor_dpi_from_rect( RECT rect, UINT dpi, UINT *raw_dpi );
 extern BOOL update_display_cache( BOOL force );
 extern void reset_monitor_update_serial(void);
-extern void user_lock(void);
+extern void user_lock_at( const char *func, unsigned int line );
+#define user_lock() user_lock_at( __func__, __LINE__ )
 extern void user_unlock(void);
-extern void user_check_not_lock(void);
+extern void user_check_not_lock_at( const char *func, unsigned int line, unsigned int detail );
+#define user_check_not_lock() user_check_not_lock_at( __func__, __LINE__, 0 )
 extern BOOL get_gpu_uuid_from_luid( const LUID *luid, GUID *uuid );
 extern BOOL get_gpu_info_from_uuid( const GUID *uuid, LUID *luid, UINT32 *node_mask, char *name );
 extern BOOL get_float_gamma_ramp( float *ramp, LONG *serial );
