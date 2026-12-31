@@ -7327,6 +7327,33 @@ BOOL WINAPI DECLSPEC_HOTPATCH SystemTimeToTzSpecificLocalTime( const TIME_ZONE_I
 
 
 /***********************************************************************
+ *	SystemTimeToTzSpecificLocalTimeEx   (kernelbase.@)
+ */
+BOOL WINAPI DECLSPEC_HOTPATCH SystemTimeToTzSpecificLocalTimeEx( const DYNAMIC_TIME_ZONE_INFORMATION *info,
+                                                                 const SYSTEMTIME *system, SYSTEMTIME *local )
+{
+    DYNAMIC_TIME_ZONE_INFORMATION dynamic;
+    TIME_ZONE_INFORMATION zone;
+
+    if (!system || !local)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+
+    if (info) dynamic = *info;
+    else if (GetDynamicTimeZoneInformation( &dynamic ) == TIME_ZONE_ID_INVALID) return FALSE;
+
+    /* Keep the supplied rules for custom zones or hosts without registry data. */
+    if (!dynamic.TimeZoneKeyName[0] || dynamic.DynamicDaylightTimeDisabled ||
+        !GetTimeZoneInformationForYear( system->wYear, &dynamic, &zone ))
+        memcpy( &zone, &dynamic, sizeof(zone) );
+
+    return SystemTimeToTzSpecificLocalTime( &zone, system, local );
+}
+
+
+/***********************************************************************
  *	TzSpecificLocalTimeToSystemTime   (kernelbase.@)
  */
 BOOL WINAPI DECLSPEC_HOTPATCH TzSpecificLocalTimeToSystemTime( const TIME_ZONE_INFORMATION *info,
