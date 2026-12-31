@@ -2536,6 +2536,7 @@ static void start_main_thread(void)
 
     mallopt( M_PERTURB, 0xff );
     init_startup_info();
+    init_renderer_wait_probe();
     *(ULONG_PTR *)&peb->CloudFileFlags = get_image_address();
     set_load_order_app_name( main_wargv[0] );
     init_thread_stack( teb, 0, 0, 0 );
