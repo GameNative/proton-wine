@@ -844,17 +844,51 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputSetState(DWORD index, XINPUT_VIBRATION *vib
 
 /* Some versions of SteamOverlayRenderer hot-patch XInputGetStateEx() and call
  * XInputGetState() in the hook, so we need a wrapper. */
-static DWORD xinput_get_state(DWORD index, XINPUT_STATE *state)
+static DWORD xinput_get_state(DWORD index, XINPUT_STATE *state, BOOL extended)
 {
+    static LONG disconnected;
+    static DWORD last_packet, last_tick;
+    static BOOL last_overlay, last_enabled, logged;
+    BOOL overlay;
+
     if (!state) return ERROR_BAD_ARGUMENTS;
 
     start_update_thread();
 
     if (index >= XUSER_MAX_COUNT) return ERROR_BAD_ARGUMENTS;
-    if (!controller_lock(&controllers[index])) return ERROR_DEVICE_NOT_CONNECTED;
+    if (!controller_lock(&controllers[index]))
+    {
+        if (!index && !InterlockedExchange(&disconnected, 1))
+            MESSAGE("GN-XInput v%d tid=%lx slot=0 disconnected\n", XINPUT_VER, GetCurrentThreadId());
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
 
-    if (WaitForSingleObject(steam_overlay_event, 0) == WAIT_OBJECT_0) memset(state, 0, sizeof(*state));
+    overlay = WaitForSingleObject(steam_overlay_event, 0) == WAIT_OBJECT_0;
+    if (overlay) memset(state, 0, sizeof(*state));
     else *state = controllers[index].state;
+
+    if (!index)
+    {
+        const XINPUT_GAMEPAD *pad = &state->Gamepad;
+        DWORD packet = controllers[index].state.dwPacketNumber, now = GetTickCount();
+        BOOL enabled = controllers[index].enabled;
+
+        if (InterlockedExchange(&disconnected, 0) || !logged || packet != last_packet ||
+            overlay != last_overlay || enabled != last_enabled || now - last_tick >= 2000)
+        {
+            MESSAGE("GN-XInput v%d tid=%lx slot=0 ex=%d enabled=%d overlay=%d packet=%lu->%lu "
+                    "buttons=%04x L=(%d,%d) R=(%d,%d) triggers=(%u,%u)\n",
+                    XINPUT_VER, GetCurrentThreadId(), extended, enabled, overlay, packet, state->dwPacketNumber,
+                    pad->wButtons & (extended ? 0xffff : ~XINPUT_GAMEPAD_GUIDE),
+                    pad->sThumbLX, pad->sThumbLY, pad->sThumbRX, pad->sThumbRY,
+                    pad->bLeftTrigger, pad->bRightTrigger);
+            last_packet = packet;
+            last_tick = now;
+            last_overlay = overlay;
+            last_enabled = enabled;
+            logged = TRUE;
+        }
+    }
 
     controller_unlock(&controllers[index]);
 
@@ -867,7 +901,7 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputGetState(DWORD index, XINPUT_STATE *state)
 
     TRACE("index %lu, state %p.\n", index, state);
 
-    ret = xinput_get_state(index, state);
+    ret = xinput_get_state(index, state, FALSE);
     if (ret != ERROR_SUCCESS) return ret;
 
     /* The main difference between this and the Ex version is the media guide button */
@@ -880,7 +914,7 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputGetStateEx(DWORD index, XINPUT_STATE *state
 {
     TRACE("index %lu, state %p.\n", index, state);
 
-    return xinput_get_state(index, state);
+    return xinput_get_state(index, state, TRUE);
 }
 
 static const int JS_STATE_OFF = 0;
