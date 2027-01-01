@@ -51,6 +51,12 @@ DEFINE_GUID(GUID_DEVINTERFACE_WINEXINPUT,0x6c53d5fd,0x6480,0x440f,0xb6,0x18,0x47
 
 WINE_DEFAULT_DEBUG_CHANNEL(xinput);
 
+#ifdef XINPUT_VER
+#define GN_XINPUT_VER XINPUT_VER
+#else
+#define GN_XINPUT_VER 0
+#endif
+
 struct xinput_controller
 {
     CRITICAL_SECTION crit;
@@ -859,7 +865,7 @@ static DWORD xinput_get_state(DWORD index, XINPUT_STATE *state, BOOL extended)
     if (!controller_lock(&controllers[index]))
     {
         if (!index && !InterlockedExchange(&disconnected, 1))
-            MESSAGE("GN-XInput v%d tid=%lx slot=0 disconnected\n", XINPUT_VER, GetCurrentThreadId());
+            MESSAGE("GN-XInput v%d tid=%lx slot=0 disconnected\n", GN_XINPUT_VER, GetCurrentThreadId());
         return ERROR_DEVICE_NOT_CONNECTED;
     }
 
@@ -878,7 +884,7 @@ static DWORD xinput_get_state(DWORD index, XINPUT_STATE *state, BOOL extended)
         {
             MESSAGE("GN-XInput v%d tid=%lx slot=0 ex=%d enabled=%d overlay=%d packet=%lu->%lu "
                     "buttons=%04x L=(%d,%d) R=(%d,%d) triggers=(%u,%u)\n",
-                    XINPUT_VER, GetCurrentThreadId(), extended, enabled, overlay, packet, state->dwPacketNumber,
+                    GN_XINPUT_VER, GetCurrentThreadId(), extended, enabled, overlay, packet, state->dwPacketNumber,
                     pad->wButtons & (extended ? 0xffff : ~XINPUT_GAMEPAD_GUIDE),
                     pad->sThumbLX, pad->sThumbLY, pad->sThumbRX, pad->sThumbRY,
                     pad->bLeftTrigger, pad->bRightTrigger);
