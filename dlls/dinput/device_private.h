@@ -116,6 +116,13 @@ struct dinput_device
     BYTE device_state_report_id;
     BYTE device_state[DEVICE_STATE_MAX_SIZE];
 
+    /* Blood Money diagnostic, protected by crit. */
+    BOOL bm_probe;
+    DWORD bm_reports, bm_polls, bm_time;
+    BYTE bm_report[15], bm_last[15];
+    HRESULT bm_result;
+    DIJOYSTATE2 bm_state;
+
     BOOL autocenter;
     LONG device_gain;
     DWORD force_feedback_state;

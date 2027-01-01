@@ -1583,6 +1583,11 @@ static HRESULT hid_joystick_read( IDirectInputDevice8W *iface )
     EnterCriticalSection( &impl->base.crit );
     while (ret)
     {
+        if (impl->base.bm_probe && count == sizeof(impl->base.bm_report) && count <= report_len)
+        {
+            memcpy( impl->base.bm_report, report_buf, count );
+            impl->base.bm_reports++;
+        }
         if (TRACE_ON(dinput))
         {
             TRACE( "iface %p, size %lu, report:\n", iface, count );
@@ -2394,6 +2399,16 @@ HRESULT hid_joystick_create_device( struct dinput *dinput, const GUID *guid, IDi
 
     if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
     dinput_device_init( &impl->base, &hid_joystick_vtbl, guid, dinput );
+    {
+        WCHAR path[MAX_PATH], *name;
+        DWORD len = GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) );
+        if (len && len < ARRAY_SIZE(path) && (name = wcsrchr( path, '\\' )) &&
+            !lstrcmpiW( name + 1, L"HitmanBloodMoney.exe" ))
+        {
+            impl->base.bm_probe = TRUE;
+            FIXME( "BM-pad HID device %p created.\n", &impl->base.IDirectInputDevice8W_iface );
+        }
+    }
     impl->joy_id = joy_id;
     impl->base.crit.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": hid_joystick.base.crit");
     impl->base.dwCoopLevel = DISCL_NONEXCLUSIVE | DISCL_BACKGROUND;
