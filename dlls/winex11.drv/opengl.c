@@ -385,7 +385,12 @@ static BOOL X11DRV_WineGL_InitOpenglInfo(void)
         ctx = pglXCreateContext(gdi_display, vis, None, GL_TRUE);
 #endif
     }
-    if (!ctx) goto done;
+    if (!ctx)
+    {
+        ERR( "DreamGL: %s failed, default depth %d\n",
+             vis ? "glXCreateContext" : "glXChooseVisual", default_visual.depth );
+        goto done;
+    }
 
     root = RootWindow( gdi_display, vis->screen );
     if (vis->visual != DefaultVisual( gdi_display, vis->screen ))
@@ -805,6 +810,7 @@ static UINT x11drv_init_pixel_formats( UINT *onscreen_count )
 {
     struct glx_pixel_format *list;
     int size = 0, onscreen_size = 0;
+    int wrong_depth = 0, first_depth = 0, no_visual = 0, window_no_visual = 0;
     int fmt_id, nCfgs, i, run;
     GLXFBConfig* cfgs;
     XVisualInfo *visinfo;
@@ -839,6 +845,7 @@ static UINT x11drv_init_pixel_formats( UINT *onscreen_count )
                  * list formats with the same depth. */
                 if(visinfo->depth != default_visual.depth)
                 {
+                    if (!wrong_depth++) first_depth = visinfo->depth;
                     XFree(visinfo);
                     continue;
                 }
@@ -866,6 +873,7 @@ static UINT x11drv_init_pixel_formats( UINT *onscreen_count )
                 }
             } else if(run && !visinfo) {
                 int window_drawable=0;
+                no_visual++;
                 pglXGetFBConfigAttrib(gdi_display, cfgs[i], GLX_DRAWABLE_TYPE, &window_drawable);
 
                 /* Recent Nvidia drivers and DRI drivers offer window drawable formats without a visual.
@@ -876,6 +884,7 @@ static UINT x11drv_init_pixel_formats( UINT *onscreen_count )
                  * For now ignore fbconfigs which are window drawable but lack a visual. */
                 if(window_drawable & GLX_WINDOW_BIT)
                 {
+                    window_no_visual++;
                     TRACE("Skipping FBCONFIG_ID 0x%x as an offscreen format because it is window_drawable\n", fmt_id);
                     continue;
                 }
@@ -897,6 +906,10 @@ static UINT x11drv_init_pixel_formats( UINT *onscreen_count )
     pixel_formats = list;
     nb_pixel_formats = size;
     nb_onscreen_formats = onscreen_size;
+    MESSAGE( "DreamGL: GLX configs %d, default depth %d, rejected depth %d (first depth %d), "
+             "no visual %d (window capable %d), exposed %d onscreen %d\n",
+             nCfgs, default_visual.depth, wrong_depth, first_depth, no_visual, window_no_visual,
+             size, onscreen_size );
 
     *onscreen_count = onscreen_size;
     return size;

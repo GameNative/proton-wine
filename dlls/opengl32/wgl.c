@@ -134,7 +134,11 @@ INT WINAPI wglChoosePixelFormat(HDC hdc, const PIXELFORMATDESCRIPTOR* ppfd)
            ppfd->cAccumBits, ppfd->cDepthBits, ppfd->cStencilBits, ppfd->cAuxBuffers );
 
     count = wglDescribePixelFormat( hdc, 0, 0, NULL );
-    if (!count) return 0;
+    if (!count)
+    {
+        ERR( "DreamGL: no onscreen formats for hdc %p\n", hdc );
+        return 0;
+    }
 
     if (!NtGdiGetDCDword( hdc, NtGdiIsMemDC, &is_memdc )) is_memdc = 0;
 
@@ -341,6 +345,7 @@ static struct wgl_pixel_format *get_pixel_formats( HDC hdc, UINT *num_formats,
     *num_formats = *num_onscreen_formats = 0;
     if (!NtGdiGetDCDword( hdc, NtGdiIsMemDC, &is_memdc ))
     {
+        ERR( "DreamGL: invalid format query hdc %p\n", hdc );
         SetLastError( ERROR_INVALID_HANDLE );
         return NULL;
     }
@@ -360,6 +365,8 @@ static struct wgl_pixel_format *get_pixel_formats( HDC hdc, UINT *num_formats,
     if ((status = UNIX_CALL( get_pixel_formats, &args ))) goto error;
 
     if (is_memdc) args.num_onscreen_formats = args.num_formats;
+    MESSAGE( "DreamGL: hdc %p memory %lu, WGL total %u onscreen %u\n",
+             hdc, is_memdc, args.num_formats, args.num_onscreen_formats );
 
     *num_formats = args.num_formats;
     *num_onscreen_formats = args.num_onscreen_formats;
@@ -373,6 +380,9 @@ static struct wgl_pixel_format *get_pixel_formats( HDC hdc, UINT *num_formats,
     return args.formats;
 
 error:
+    ERR( "DreamGL: hdc %p format %s failed, status %#lx, total %u onscreen %u\n",
+         hdc, status ? (args.formats ? "fill" : "count") : "allocation",
+         status, args.num_formats, args.num_onscreen_formats );
     *num_formats = *num_onscreen_formats = 0;
     free( args.formats );
     return NULL;
