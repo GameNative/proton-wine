@@ -20,6 +20,7 @@
  */
 
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <math.h>
 
@@ -1436,6 +1437,29 @@ static HRESULT WINAPI dinput_device_GetObjectInfo( IDirectInputDevice8W *iface,
     return DI_OK;
 }
 
+static void bm_log_poll( struct dinput_device *impl, HRESULT hr, const void *data )
+{
+    DWORD now = GetTickCount(), elapsed = now - impl->bm_time;
+    DIJOYSTATE2 *s = &impl->bm_state;
+    unsigned int i, buttons = 0;
+    char raw[31];
+
+    if (impl->bm_polls++ && impl->bm_result == hr && elapsed < 10000 &&
+        (elapsed < 250 || (!memcmp( impl->bm_last, impl->bm_report, sizeof(impl->bm_last) ) &&
+                           (FAILED(hr) || !memcmp( s, data, sizeof(*s) ))))) return;
+
+    impl->bm_time = now;
+    impl->bm_result = hr;
+    memcpy( impl->bm_last, impl->bm_report, sizeof(impl->bm_last) );
+    for (i = 0; i < sizeof(impl->bm_last); ++i) sprintf( raw + 2 * i, "%02x", impl->bm_last[i] );
+    if (SUCCEEDED(hr)) memcpy( s, data, sizeof(*s) );
+    else memset( s, 0, sizeof(*s) );
+    for (i = 0; i < 32; ++i) if (s->rgbButtons[i] & 0x80) buttons |= 1u << i;
+    FIXME( "BM-pad %p poll=%lu hr=%#lx hid15=%lu raw=%s axes=%ld,%ld,%ld,%ld,%ld,%ld pov=%#lx buttons=%#x\n",
+           &impl->IDirectInputDevice8W_iface, impl->bm_polls, hr, impl->bm_reports, raw,
+           s->lX, s->lY, s->lZ, s->lRx, s->lRy, s->lRz, s->rgdwPOV[0], buttons );
+}
+
 static HRESULT WINAPI dinput_device_GetDeviceState( IDirectInputDevice8W *iface, DWORD size, void *data )
 {
     struct dinput_device *impl = impl_from_IDirectInputDevice8W( iface );
@@ -1495,6 +1519,7 @@ static HRESULT WINAPI dinput_device_GetDeviceState( IDirectInputDevice8W *iface,
 
         hr = DI_OK;
     }
+    if (impl->bm_probe && size == sizeof(DIJOYSTATE2)) bm_log_poll( impl, hr, data );
     LeaveCriticalSection( &impl->crit );
 
     return hr;
