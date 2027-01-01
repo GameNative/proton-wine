@@ -32,6 +32,10 @@
 #include <gst/video/video.h>
 #include <gst/audio/audio.h>
 
+#ifdef HAVE_FFMPEG
+#include <libavcodec/avcodec.h>
+#endif
+
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
 #include "winternl.h"
@@ -95,6 +99,11 @@ struct wg_transform
     GstCaps *desired_caps;
     GstCaps *output_caps;
     GstCaps *input_caps;
+#ifdef HAVE_FFMPEG
+    AVCodecContext *wma;
+    int wma_channels;
+    bool reported_output;
+#endif
 
     bool draining;
     INT64 ts_offset;
@@ -511,6 +520,9 @@ NTSTATUS wg_transform_destroy(void *args)
     gst_caps_unref(transform->desired_caps);
     gst_caps_unref(transform->output_caps);
     gst_caps_unref(transform->input_caps);
+#ifdef HAVE_FFMPEG
+    avcodec_free_context(&transform->wma);
+#endif
     gst_atomic_queue_unref(transform->output_queue);
     free(transform);
 
@@ -614,6 +626,130 @@ failed:
 }
 
 
+/* The media converter can only replay pre-transcoded data. Decode the game's
+ * framed WMA locally and feed the existing PCM conversion chain instead. */
+#ifdef HAVE_FFMPEG
+static bool open_local_wma(struct wg_transform *transform, int version)
+{
+    const GstStructure *s = gst_caps_get_structure(transform->input_caps, 0);
+    const AVCodec *codec;
+    AVCodecContext *ctx;
+    GstAudioInfo info;
+    GstBuffer *extra;
+    GstCaps *raw;
+    UINT32 size;
+    int channels, rate, align, bitrate, depth;
+
+    if (version != 2) return false;
+    if (!gst_structure_get_int(s, "rate", &rate) || rate <= 0 ||
+        !gst_structure_get_int(s, "channels", &channels) || channels < 1 || channels > 2 ||
+        !gst_structure_get_int(s, "block_align", &align) || align <= 0 ||
+        !gst_structure_get_int(s, "bitrate", &bitrate) ||
+        !gst_structure_get_int(s, "depth", &depth)) return false;
+    if (!(codec = avcodec_find_decoder(AV_CODEC_ID_WMAV2))) return false;
+    if (!(ctx = avcodec_alloc_context3(codec))) return false;
+    ctx->sample_rate = rate;
+    ctx->block_align = align;
+    ctx->bit_rate = bitrate;
+    ctx->bits_per_coded_sample = depth;
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+    av_channel_layout_default(&ctx->ch_layout, channels);
+#else
+    ctx->channels = channels;
+#endif
+    if ((extra = caps_get_buffer(transform->input_caps, "codec_data", &size)))
+    {
+        if (size > 65535 || !(ctx->extradata = av_mallocz(size + AV_INPUT_BUFFER_PADDING_SIZE))) goto fail;
+        if (gst_buffer_extract(extra, 0, ctx->extradata, size) != size) goto fail;
+        ctx->extradata_size = size;
+    }
+    if (avcodec_open2(ctx, codec, NULL) < 0 || ctx->sample_fmt != AV_SAMPLE_FMT_FLTP) goto fail;
+    gst_audio_info_init(&info);
+    gst_audio_info_set_format(&info, GST_AUDIO_FORMAT_F32, rate, channels, NULL);
+    if (!(raw = gst_audio_info_to_caps(&info))) goto fail;
+    gst_caps_unref(transform->input_caps);
+    transform->input_caps = raw;
+    transform->wma = ctx;
+    transform->wma_channels = channels;
+    fprintf(stderr, "winegstreamer: local %s decoder, %d Hz, %d channels, block %d.\n",
+            codec->name, rate, channels, align);
+    return true;
+fail:
+    avcodec_free_context(&ctx);
+    return false;
+}
+
+static GstFlowReturn decode_local_wma(struct wg_transform *transform, GstBuffer *input)
+{
+    AVCodecContext *ctx = transform->wma;
+    GstClockTime pts = input ? GST_BUFFER_PTS(input) : GST_CLOCK_TIME_NONE;
+    gsize offset = 0, size = input ? gst_buffer_get_size(input) : 0;
+    AVPacket *packet = input ? av_packet_alloc() : NULL;
+    AVFrame *frame = av_frame_alloc();
+    GstFlowReturn flow = GST_FLOW_ERROR;
+    int ret, i, c, channels;
+
+    if (!frame || (input && (!packet || !size || size % ctx->block_align))) goto done;
+    if (input && GST_BUFFER_FLAG_IS_SET(input, GST_BUFFER_FLAG_DISCONT)) avcodec_flush_buffers(ctx);
+    do
+    {
+        if (input)
+        {
+            if (av_new_packet(packet, ctx->block_align) < 0) goto done;
+            if (gst_buffer_extract(input, offset, packet->data, packet->size) != packet->size) goto done;
+            offset += packet->size;
+        }
+        ret = avcodec_send_packet(ctx, packet);
+        if (packet) av_packet_unref(packet);
+        if (ret < 0 && ret != AVERROR_EOF) goto done;
+        while ((ret = avcodec_receive_frame(ctx, frame)) >= 0)
+        {
+            GstBuffer *out;
+            GstMapInfo map;
+            float *dst;
+#if LIBAVUTIL_VERSION_MAJOR >= 57
+            channels = frame->ch_layout.nb_channels;
+#else
+            channels = frame->channels;
+#endif
+            if (channels != transform->wma_channels || frame->format != AV_SAMPLE_FMT_FLTP) goto done;
+            if (!(out = gst_buffer_new_allocate(NULL, (gsize)frame->nb_samples * channels * sizeof(float), NULL)))
+                goto done;
+            if (!gst_buffer_map(out, &map, GST_MAP_WRITE))
+            {
+                gst_buffer_unref(out);
+                goto done;
+            }
+            dst = (float *)map.data;
+            for (i = 0; i < frame->nb_samples; ++i)
+                for (c = 0; c < channels; ++c)
+                    *dst++ = ((const float *)frame->extended_data[c])[i];
+            gst_buffer_unmap(out, &map);
+            GST_BUFFER_PTS(out) = pts;
+            GST_BUFFER_DURATION(out) = gst_util_uint64_scale(frame->nb_samples, GST_SECOND, ctx->sample_rate);
+            if (GST_CLOCK_TIME_IS_VALID(pts)) pts += GST_BUFFER_DURATION(out);
+            av_frame_unref(frame);
+            if ((flow = gst_pad_push(transform->my_src, out)) != GST_FLOW_OK) goto done;
+            if (!transform->reported_output)
+            {
+                fprintf(stderr, "winegstreamer: local WMA produced PCM.\n");
+                transform->reported_output = true;
+            }
+            flow = GST_FLOW_ERROR;
+        }
+        if (ret != AVERROR(EAGAIN) && ret != AVERROR_EOF) goto done;
+    } while (offset < size);
+    flow = GST_FLOW_OK;
+done:
+    if (input) gst_buffer_unref(input);
+    av_frame_free(&frame);
+    av_packet_free(&packet);
+    if (!input || flow != GST_FLOW_OK) avcodec_flush_buffers(ctx);
+    if (flow != GST_FLOW_OK) GST_ERROR("Local WMA decode failed at byte %zu", offset);
+    return flow;
+}
+#endif
+
 static bool transform_create_decoder_elements(struct wg_transform *transform,
         const gchar *input_mime, const gchar *output_mime, GstElement **first, GstElement **last)
 {
@@ -626,6 +762,10 @@ static bool transform_create_decoder_elements(struct wg_transform *transform,
 
     if (!strcmp(input_mime, "audio/x-raw") || !strcmp(input_mime, "video/x-raw"))
     {
+#ifdef HAVE_FFMPEG
+        /* The source pad carries PCM, but the input queue still takes compressed packets. */
+        if (transform->wma) return true;
+#endif
         transform->attrs.input_queue_length = 16;
         return true;
     }
@@ -660,7 +800,18 @@ static bool transform_create_decoder_elements(struct wg_transform *transform,
         parsed_caps = gst_caps_ref(transform->input_caps);
     }
 
-    if (!(element = find_element(GST_ELEMENT_FACTORY_TYPE_DECODER, parsed_caps, sink_caps)))
+    element = NULL;
+    if (transform->attrs.local_wma && !strcmp(input_mime, "audio/x-wma"))
+    {
+        gint version = 0;
+
+        if (gst_structure_get_int(gst_caps_get_structure(parsed_caps, 0), "wmaversion", &version)
+                && version == 2)
+            element = gst_element_factory_make("avdec_wmav2", NULL);
+        fprintf(stderr, "winegstreamer: WMA version %d decoder %s.\n", version,
+                element ? GST_ELEMENT_NAME(element) : "unavailable, using default");
+    }
+    if (!element && !(element = find_element(GST_ELEMENT_FACTORY_TYPE_DECODER, parsed_caps, sink_caps)))
         goto done;
 
     /* h264parse currently has a bug where it will send an avc caps without codec_data when it
@@ -830,6 +981,16 @@ NTSTATUS wg_transform_create(void *args)
     GST_INFO("transform %p input caps %"GST_PTR_FORMAT, transform, transform->input_caps);
     input_mime = gst_structure_get_name(gst_caps_get_structure(transform->input_caps, 0));
 
+#ifdef HAVE_FFMPEG
+    if (transform->attrs.local_wma && !strcmp(input_mime, "audio/x-wma"))
+    {
+        gint version;
+        if (gst_structure_get_int(gst_caps_get_structure(transform->input_caps, 0), "wmaversion", &version)
+                && open_local_wma(transform, version))
+            input_mime = "audio/x-raw";
+    }
+#endif
+
     if (!strcmp(input_mime, "video/x-h264"))
         touch_h264_used_tag();
 
@@ -925,6 +1086,9 @@ NTSTATUS wg_transform_create(void *args)
     return STATUS_SUCCESS;
 
 out:
+#ifdef HAVE_FFMPEG
+    avcodec_free_context(&transform->wma);
+#endif
     if (transform->my_sink)
         gst_object_unref(transform->my_sink);
     if (transform->desired_caps)
@@ -1384,6 +1548,9 @@ static NTSTATUS complete_drain(struct wg_transform *transform)
     {
         GstEvent *event;
         transform->draining = false;
+#ifdef HAVE_FFMPEG
+        if (transform->wma && decode_local_wma(transform, NULL) != GST_FLOW_OK) goto error;
+#endif
         if (!(event = gst_event_new_segment_done(GST_FORMAT_TIME, -1))
                 || !push_event(transform->my_src, event))
             goto error;
@@ -1424,7 +1591,13 @@ static bool get_transform_output(struct wg_transform *transform, struct wg_sampl
         if (!(input_buffer = gst_atomic_queue_pop(transform->input_queue)))
             break;
 
-        if ((ret = gst_pad_push(transform->my_src, input_buffer)))
+#ifdef HAVE_FFMPEG
+        if (transform->wma)
+            ret = decode_local_wma(transform, input_buffer);
+        else
+#endif
+            ret = gst_pad_push(transform->my_src, input_buffer);
+        if (ret)
             GST_WARNING("Failed to push transform input, error %d", ret);
 
         complete_drain(transform);
@@ -1575,6 +1748,9 @@ NTSTATUS wg_transform_flush(void *args)
     /* this ensures no messages are travelling through the pipeline whilst we flush */
     event = gst_event_new_flush_start();
     gst_pad_push_event(transform->my_src, event);
+#ifdef HAVE_FFMPEG
+    if (transform->wma) avcodec_flush_buffers(transform->wma);
+#endif
 
     while ((input_buffer = gst_atomic_queue_pop(transform->input_queue)))
         gst_buffer_unref(input_buffer);

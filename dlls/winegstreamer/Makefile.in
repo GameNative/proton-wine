@@ -3,8 +3,8 @@ UNIXLIB   = winegstreamer.so
 IMPORTLIB = winegstreamer
 IMPORTS   = strmbase ole32 oleaut32 msdmo msvcrt user32
 DELAYIMPORTS = mfplat mf
-UNIX_CFLAGS  = $(GSTREAMER_CFLAGS)
-UNIX_LIBS    = $(GSTREAMER_LIBS) $(PTHREAD_LIBS)
+UNIX_CFLAGS  = $(GSTREAMER_CFLAGS) $(FFMPEG_CFLAGS)
+UNIX_LIBS    = $(GSTREAMER_LIBS) $(FFMPEG_LIBS) $(PTHREAD_LIBS)
 
 SOURCES = \
 	audio_decoder.c \
