@@ -31,6 +31,7 @@
 #include "mfidl.h"
 #include "mfreadwrite.h"
 #include "d3d9.h"
+#include "d3d11.h"
 #include "initguid.h"
 #include "dxva2api.h"
 
@@ -86,6 +87,8 @@ struct transform_entry
 
 struct media_stream
 {
+    IMFVideoSampleAllocatorEx *allocator;
+    BOOL upload_logged;
     IMFMediaStream *stream;
     IMFMediaType *current;
     struct list transforms;
@@ -177,6 +180,7 @@ struct source_reader
     CONDITION_VARIABLE stop_event;
 
     BOOL flag_eos_for_all_streams;
+    BOOL upload_video;
     DWORD next_stream_eos_index;
 };
 
@@ -221,6 +225,9 @@ static void transform_entry_destroy(struct transform_entry *entry)
 static void media_stream_destroy(struct media_stream *stream)
 {
     struct transform_entry *entry, *next;
+
+    if (stream->allocator)
+        IMFVideoSampleAllocatorEx_Release(stream->allocator);
 
     LIST_FOR_EACH_ENTRY_SAFE(entry, next, &stream->transforms, struct transform_entry, entry)
     {
@@ -960,6 +967,115 @@ static HRESULT source_reader_notify_transform(struct source_reader *reader, stru
     return next ? source_reader_notify_transform(reader, stream, next, message) : S_OK;
 }
 
+/* The collection launcher consumes video only through IMFDXGIBuffer. A raw
+ * source can negotiate NV12 without ever instantiating a D3D-aware MFT. */
+static HRESULT init_video_allocator(struct source_reader *reader, struct media_stream *stream)
+{
+    IMFVideoSampleAllocatorEx *allocator;
+    IMFAttributes *attributes;
+    UINT32 flags, value;
+    HRESULT hr;
+
+    if (FAILED(hr = MFCreateAttributes(&attributes, 3)))
+        return hr;
+    if (FAILED(IMFAttributes_GetUINT32(reader->attributes, &MF_SOURCE_READER_D3D11_BIND_FLAGS, &flags)))
+        flags = D3D11_BIND_SHADER_RESOURCE;
+    IMFAttributes_SetUINT32(attributes, &MF_SA_D3D11_BINDFLAGS, flags);
+    if (SUCCEEDED(IMFAttributes_GetUINT32(reader->attributes, &MF_SA_D3D11_SHARED, &value)))
+        IMFAttributes_SetUINT32(attributes, &MF_SA_D3D11_SHARED, value);
+    if (SUCCEEDED(IMFAttributes_GetUINT32(reader->attributes, &MF_SA_D3D11_SHARED_WITHOUT_MUTEX, &value)))
+        IMFAttributes_SetUINT32(attributes, &MF_SA_D3D11_SHARED_WITHOUT_MUTEX, value);
+
+    if (SUCCEEDED(hr = MFCreateVideoSampleAllocatorEx(&IID_IMFVideoSampleAllocatorEx, (void **)&allocator)))
+    {
+        if (SUCCEEDED(hr = IMFVideoSampleAllocatorEx_SetDirectXManager(allocator, reader->device_manager)))
+            hr = IMFVideoSampleAllocatorEx_InitializeSampleAllocatorEx(allocator, 2, 10, attributes, stream->current);
+        if (SUCCEEDED(hr))
+            stream->allocator = allocator;
+        else
+            IMFVideoSampleAllocatorEx_Release(allocator);
+    }
+    IMFAttributes_Release(attributes);
+    return hr;
+}
+
+static HRESULT upload_video_sample(struct source_reader *reader, struct media_stream *stream,
+        IMFSample *sample, IMFSample **out)
+{
+    IMFMediaBuffer *src, *dst;
+    IMF2DBuffer2 *surface;
+    IMFSample *video;
+    UINT64 size;
+    GUID subtype;
+    DWORD count, length = 0, flags, width, height, capacity;
+    LONGLONG time, duration;
+    BYTE *data, *mapped, *start;
+    LONG pitch;
+    HRESULT hr;
+
+    if (FAILED(hr = IMFMediaType_GetGUID(stream->current, &MF_MT_SUBTYPE, &subtype)))
+        return hr;
+    if (!stream->upload_logged)
+        MESSAGE("KH video subtype %s, DXGI manager %u.\n", debugstr_guid(&subtype),
+                !!(reader->flags & SOURCE_READER_DXGI_DEVICE_MANAGER));
+    if (!(reader->flags & SOURCE_READER_DXGI_DEVICE_MANAGER) || !IsEqualGUID(&subtype, &MFVideoFormat_NV12))
+        return MF_E_INVALIDMEDIATYPE;
+    if (FAILED(hr = IMFMediaType_GetUINT64(stream->current, &MF_MT_FRAME_SIZE, &size)))
+        return hr;
+    width = size >> 32;
+    height = (DWORD)size;
+    if (!width || !height || ((width | height) & 1) || width > 16384 || height > 16384)
+        return MF_E_INVALIDMEDIATYPE;
+    if (FAILED(IMFSample_GetBufferCount(sample, &count)) || count != 1)
+        return E_INVALIDARG;
+    if (!stream->allocator && FAILED(hr = init_video_allocator(reader, stream)))
+        return hr;
+    if (FAILED(hr = IMFVideoSampleAllocatorEx_AllocateSample(stream->allocator, &video)))
+        return hr;
+
+    if (SUCCEEDED(hr = IMFSample_GetBufferByIndex(sample, 0, &src)))
+    {
+        if (SUCCEEDED(hr = IMFSample_GetBufferByIndex(video, 0, &dst)))
+        {
+            if (SUCCEEDED(hr = IMFMediaBuffer_QueryInterface(dst, &IID_IMF2DBuffer2, (void **)&surface)))
+            {
+                if (SUCCEEDED(hr = IMFMediaBuffer_Lock(src, &data, NULL, &length)))
+                {
+                    if (length != width * height * 3 / 2)
+                        hr = MF_E_INVALIDMEDIATYPE;
+                    else if (SUCCEEDED(hr = IMF2DBuffer2_Lock2DSize(surface, MF2DBuffer_LockFlags_Write,
+                            &mapped, &pitch, &start, &capacity)))
+                    {
+                        hr = mapped != start || pitch < (LONG)width || (capacity &&
+                                (UINT64)pitch * (height + height / 2 - 1) + width > capacity) ? E_INVALIDARG :
+                                MFCopyImage(mapped, pitch, data, width, width, height + height / 2);
+                        if (FAILED(IMF2DBuffer2_Unlock2D(surface)))
+                            hr = E_FAIL;
+                    }
+                    IMFMediaBuffer_Unlock(src);
+                }
+                IMF2DBuffer2_Release(surface);
+            }
+            if (SUCCEEDED(hr))
+                hr = IMFMediaBuffer_SetCurrentLength(dst, length);
+            IMFMediaBuffer_Release(dst);
+        }
+        IMFMediaBuffer_Release(src);
+    }
+    if (SUCCEEDED(hr) && SUCCEEDED(hr = IMFSample_DeleteAllItems(video))
+            && SUCCEEDED(hr = IMFSample_CopyAllItems(sample, (IMFAttributes *)video))
+            && SUCCEEDED(hr = IMFSample_GetSampleFlags(sample, &flags))
+            && SUCCEEDED(hr = IMFSample_SetSampleFlags(video, flags))
+            && SUCCEEDED(hr = IMFSample_GetSampleTime(sample, &time))
+            && SUCCEEDED(hr = IMFSample_SetSampleTime(video, time))
+            && SUCCEEDED(hr = IMFSample_GetSampleDuration(sample, &duration))
+            && SUCCEEDED(hr = IMFSample_SetSampleDuration(video, duration)))
+        *out = video;
+    else
+        IMFSample_Release(video);
+    return hr;
+}
+
 static HRESULT source_reader_process_sample(struct source_reader *reader, struct media_stream *stream,
         IMFSample *sample)
 {
@@ -968,7 +1084,26 @@ static HRESULT source_reader_process_sample(struct source_reader *reader, struct
     HRESULT hr;
 
     if (!(ptr = list_head(&stream->transforms)))
+    {
+        if (reader->upload_video && stream->index == reader->first_video_stream_index)
+        {
+            IMFSample *video = NULL;
+
+            hr = upload_video_sample(reader, stream, sample, &video);
+            if (!stream->upload_logged)
+            {
+                MESSAGE("KH video DXGI upload hr %#lx.\n", hr);
+                stream->upload_logged = TRUE;
+            }
+            if (SUCCEEDED(hr))
+            {
+                hr = source_reader_queue_sample(reader, stream, 0, video);
+                IMFSample_Release(video);
+                return hr;
+            }
+        }
         return source_reader_queue_sample(reader, stream, 0, sample);
+    }
     entry = LIST_ENTRY(ptr, struct transform_entry, entry);
 
     /* It's assumed that decoder has 1 input and 1 output, both id's are 0. */
@@ -2219,6 +2354,13 @@ static HRESULT WINAPI src_reader_SetCurrentMediaType(IMFSourceReaderEx *iface, D
     if (hr == S_FALSE)
         hr = source_reader_create_decoder_for_stream(reader, index, output_type);
 
+    if (reader->streams[index].allocator)
+    {
+        IMFVideoSampleAllocatorEx_Release(reader->streams[index].allocator);
+        reader->streams[index].allocator = NULL;
+    }
+    reader->streams[index].upload_logged = FALSE;
+
     LeaveCriticalSection(&reader->cs);
 
     IMFMediaType_Release(output_type);
@@ -2837,6 +2979,8 @@ static HRESULT create_source_reader_from_source(IMFMediaSource *source, IMFAttri
                 IUnknown_Release(unk);
         }
     }
+
+    object->upload_video = !!GetModuleHandleW(L"KINGDOM HEARTS HD 1.5+2.5 Launcher.exe");
 
     if (object->stream_count > 1 && (sgi = getenv("SteamGameId")) && strcmp(sgi, "462780") == 0)
     {
