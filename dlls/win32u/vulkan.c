@@ -1174,8 +1174,8 @@ static void parse_instance_extensions( struct vulkan_instance_extensions *extens
     if (next > str) add_instance_extension( str, next - str, extensions );
 }
 
-static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *client_create_info, const VkAllocationCallbacks *allocator,
-                                         VkInstance *client_instance_ptr )
+static VkResult create_vulkan_instance( const VkInstanceCreateInfo *client_create_info, const VkAllocationCallbacks *allocator,
+                                        VkInstance *client_instance_ptr, BOOL d3dkmt )
 {
     VkInstanceCreateInfo *create_info = (VkInstanceCreateInfo *)client_create_info; /* cast away const, chain has been copied in the thunks */
     VkInstance host_instance = VK_NULL_HANDLE, client_instance = *client_instance_ptr;
@@ -1220,7 +1220,32 @@ static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *client_crea
 #define USE_VK_FUNC( name )                                                                          \
     instance->obj.p_##name = (void *)p_vkGetInstanceProcAddr( instance->obj.host.instance, #name );  \
     if (!instance->obj.p_##name) TRACE( "Instance proc %s not found.\n", #name );
-    ALL_VK_INSTANCE_FUNCS
+    if (d3dkmt)
+    {
+        /* The private display probe only needs enumeration and adapter queries.
+         * Avoid resolving unrelated extension commands through the host loader. */
+        USE_VK_FUNC( vkDestroyInstance )
+        USE_VK_FUNC( vkEnumeratePhysicalDevices )
+        USE_VK_FUNC( vkEnumerateDeviceExtensionProperties )
+        USE_VK_FUNC( vkGetPhysicalDeviceProperties )
+        USE_VK_FUNC( vkGetPhysicalDeviceMemoryProperties )
+        USE_VK_FUNC( vkGetPhysicalDeviceFeatures2KHR )
+        USE_VK_FUNC( vkGetPhysicalDeviceProperties2KHR )
+        USE_VK_FUNC( vkGetPhysicalDeviceMemoryProperties2KHR )
+        instance->obj.p_vkGetPhysicalDeviceProperties2 = instance->obj.p_vkGetPhysicalDeviceProperties2KHR;
+        if (!instance->obj.p_vkDestroyInstance || !instance->obj.p_vkEnumeratePhysicalDevices ||
+            !instance->obj.p_vkEnumerateDeviceExtensionProperties || !instance->obj.p_vkGetPhysicalDeviceProperties ||
+            !instance->obj.p_vkGetPhysicalDeviceMemoryProperties || !instance->obj.p_vkGetPhysicalDeviceFeatures2KHR ||
+            !instance->obj.p_vkGetPhysicalDeviceProperties2KHR || !instance->obj.p_vkGetPhysicalDeviceMemoryProperties2KHR)
+        {
+            res = VK_ERROR_INITIALIZATION_FAILED;
+            goto failed;
+        }
+    }
+    else
+    {
+        ALL_VK_INSTANCE_FUNCS
+    }
 #undef USE_VK_FUNC
 
     /* Cache physical devices for vkEnumeratePhysicalDevices within the instance as each vkPhysicalDevice is a dispatchable
@@ -1240,13 +1265,19 @@ failed:
     if (res)
     {
         WARN( "Failed to create vulkan instance, res %d\n", res );
-        if (host_instance) instance->obj.p_vkDestroyInstance( host_instance, NULL /* allocator */ );
+        if (host_instance && instance->obj.p_vkDestroyInstance) instance->obj.p_vkDestroyInstance( host_instance, NULL /* allocator */ );
         free_debug_utils_messengers( &instance->utils_messengers );
         free_debug_report_callbacks( &instance->report_callbacks );
         free( instance );
     }
     mem_free( &pool );
     return res;
+}
+
+static VkResult win32u_vkCreateInstance( const VkInstanceCreateInfo *info, const VkAllocationCallbacks *allocator,
+                                         VkInstance *instance )
+{
+    return create_vulkan_instance( info, allocator, instance, FALSE );
 }
 
 static void win32u_vkDestroyInstance( VkInstance client_instance, const VkAllocationCallbacks *allocator )
@@ -4938,7 +4969,7 @@ struct vulkan_instance *vulkan_instance_create( const struct vulkan_instance_ext
         wrapper->client.extensions = *extensions;
         instance = &wrapper->client;
 
-        if ((res = funcs->p_vkCreateInstance( &create_info, NULL, &instance ))) break;
+        if ((res = create_vulkan_instance( &create_info, NULL, &instance, TRUE ))) break;
         if ((wrapper->client.physical_device_count <= device_count)) break;
         device_count = wrapper->client.physical_device_count;
         free( wrapper );
