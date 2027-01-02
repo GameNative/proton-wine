@@ -1187,6 +1187,8 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_context )
 
     for (;;)
     {
+        DWORD64 sp = context.Sp, fp = context.Fp, lr = context.Lr;
+
         status = virtual_unwind( UNW_FLAG_EHANDLER, &dispatch, &context, need_backtrace( rec->ExceptionCode ) );
         if (status != STATUS_SUCCESS) return status;
 
@@ -1260,6 +1262,17 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_context )
                 return STATUS_INVALID_DISPOSITION;
             }
             teb_frame = teb_frame->Prev;
+        }
+
+        /* ControlPc is the return address, before the ARM64 call-site adjustment.
+         * A leaf can keep Sp, but walking the same handlerless frame again cannot help. */
+        if (!dispatch.LanguageHandler && dispatch.ControlPcIsUnwound &&
+            (context.ContextFlags & CONTEXT_UNWOUND_TO_CALL) && context.Pc == dispatch.ControlPc &&
+            context.Sp == sp && context.Fp == fp && context.Lr == lr && RtlIsEcCode( context.Pc ))
+        {
+            WARN( "stalled ARM64EC unwind pc %p sp %p exception %lx at %p\n",
+                  (void *)context.Pc, (void *)sp, rec->ExceptionCode, rec->ExceptionAddress );
+            break;
         }
 
         if (context.Sp == (ULONG64)NtCurrentTeb()->Tib.StackBase) break;
