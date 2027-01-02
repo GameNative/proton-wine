@@ -1655,6 +1655,22 @@ BOOL WINAPI SetupDiCreateDeviceInfoA(HDEVINFO DeviceInfoSet, const char *name,
     return ret;
 }
 
+/* A leftover Device Parameters subkey alone cannot be opened as a devnode.
+ * Let PnP populate the XInput child in place, preserving its parameters. */
+static BOOL is_xinput_placeholder(HKEY key, const WCHAR *name, const GUID *class)
+{
+    WCHAR subkey[ARRAY_SIZE(L"Device Parameters")];
+    DWORD len = ARRAY_SIZE(subkey), subkeys, values;
+
+    if (!IsEqualGUID(class, &GUID_NULL) || wcsncmp(name, L"HID\\VID_", 8) || !wcsstr(name, L"&XI_00\\"))
+        return FALSE;
+
+    return !RegQueryInfoKeyW(key, NULL, NULL, NULL, &subkeys, NULL, NULL, &values, NULL, NULL, NULL, NULL)
+            && !values && subkeys == 1
+            && !RegEnumKeyExW(key, 0, subkey, &len, NULL, NULL, NULL, NULL)
+            && !wcsicmp(subkey, L"Device Parameters");
+}
+
 /***********************************************************************
  *              SetupDiCreateDeviceInfoW (SETUPAPI.@)
  */
@@ -1724,10 +1740,16 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(HDEVINFO devinfo, const WCHAR *name, const 
         RegCreateKeyExW(HKEY_LOCAL_MACHINE, Enum, 0, NULL, 0, KEY_READ, NULL, &enum_hkey, NULL);
         if (!RegOpenKeyExW(enum_hkey, name, 0, KEY_READ, &instance_hkey))
         {
+            BOOL placeholder = is_xinput_placeholder(instance_hkey, name, class);
+
             RegCloseKey(instance_hkey);
-            RegCloseKey(enum_hkey);
-            SetLastError(ERROR_DEVINST_ALREADY_EXISTS);
-            return FALSE;
+            if (!placeholder)
+            {
+                RegCloseKey(enum_hkey);
+                SetLastError(ERROR_DEVINST_ALREADY_EXISTS);
+                return FALSE;
+            }
+            WARN("Completing XInput device registration for %s.\n", debugstr_w(name));
         }
         RegCloseKey(enum_hkey);
 
